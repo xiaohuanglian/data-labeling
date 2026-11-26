@@ -3,42 +3,181 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>iPhone 转码</title>
+  <title>iPhone 视频：排顺序 + 转码</title>
   <link rel="stylesheet" href="/home-static/home.css" />
 </head>
 <body>
   <header>
     <p class="eyebrow"><a href="/">数据标注</a></p>
-    <h1>iPhone 视频转成 H.264 MP4</h1>
-    <p class="lead">点「选择文件夹」。相机已设为「兼容性最佳」时，新视频是 H.264，不会重编码；以前用「高效」拍的 HEVC 才会转码。转换结果统一写成同名 .mp4，主文件名不变；原来的文件挪到同目录的 iphone原片。已经是 H.264 的 .mp4 会跳过，H.264 的 .mov 只换封装。</p>
+    <h1>iPhone 视频：先排顺序，再转码</h1>
+    <p class="lead">iPhone 传进 Windows 后，文件名会变成随机串、顺序也全乱。第一步按视频内部记录的拍摄时间把顺序排回去；第二步再把 HEVC 转成 H.264 MP4。</p>
+    <p class="warn">顺序别倒：转码会把拍摄时间清掉，一定要先排顺序、再转码。</p>
   </header>
   <main class="sheet">
-    <div class="row">
-      <input id="folder" placeholder="粘贴文件夹路径，例如 D:\采集\P001" />
-      <button class="secondary" id="browse" type="button">选择文件夹</button>
-    </div>
-    <button id="start" type="button">开始转换</button>
-    <p id="status"></p>
-    <ul id="log"></ul>
+    <section>
+      <h2>第一步　把顺序排回去</h2>
+      <p class="hint">选这次采集的总文件夹（里面是 P001-0度、P001-90度 这些机位文件夹）。先点「预览」核对新名字，再点「开始改名」。改完会在文件夹里留一份 <code>_导入记录</code>，点「撤销上一次」可以整批退回。</p>
+      <div class="row">
+        <input id="order-folder" placeholder="粘贴文件夹路径，例如 D:\采集\P001" />
+        <button class="secondary" id="order-browse" type="button">选择文件夹</button>
+      </div>
+      <div class="row">
+        <button id="order-preview" type="button">预览顺序</button>
+        <button id="order-apply" type="button" disabled>开始改名</button>
+        <button class="secondary" id="order-undo" type="button">撤销上一次</button>
+      </div>
+      <p class="status" id="order-status"></p>
+      <ul class="log" id="order-log"></ul>
+      <div class="scroll" id="order-preview-box" hidden>
+        <table class="preview">
+          <thead>
+            <tr><th>拍摄时间</th><th>现在的名字</th><th>改成</th></tr>
+          </thead>
+          <tbody id="order-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2>第二步　转成 H.264 MP4</h2>
+      <p class="hint">相机已设为「兼容性最佳」时新视频就是 H.264，不会重编码；以前用「高效」拍的 HEVC 才会转码。结果统一写成同名 .mp4，主文件名不变，原文件挪到同目录的 <code>iphone原片</code>。</p>
+      <div class="row">
+        <input id="folder" placeholder="粘贴文件夹路径，例如 D:\采集\P001" />
+        <button class="secondary" id="browse" type="button">选择文件夹</button>
+      </div>
+      <button id="start" type="button">开始转换</button>
+      <p class="status" id="status"></p>
+      <ul class="log" id="log"></ul>
+    </section>
   </main>
   <script>
+    const orderFolder = document.getElementById("order-folder");
+    const orderStatus = document.getElementById("order-status");
+    const orderLog = document.getElementById("order-log");
+    const orderRows = document.getElementById("order-rows");
+    const orderBox = document.getElementById("order-preview-box");
+    const orderPreview = document.getElementById("order-preview");
+    const orderApply = document.getElementById("order-apply");
+    const orderUndo = document.getElementById("order-undo");
+    const orderBrowse = document.getElementById("order-browse");
+
     const folder = document.getElementById("folder");
     const status = document.getElementById("status");
     const log = document.getElementById("log");
     const start = document.getElementById("start");
     const browse = document.getElementById("browse");
 
-    function add(text, bad) {
+    const post = (url, body) =>
+      fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body || {}),
+      }).then((res) => res.json());
+
+    function addLine(list, text, bad) {
       const li = document.createElement("li");
       li.textContent = text;
       if (bad) li.className = "bad";
-      log.appendChild(li);
+      list.appendChild(li);
     }
+
+    orderBrowse.addEventListener("click", async () => {
+      orderStatus.textContent = "请在弹出的窗口里选择文件夹。";
+      const data = await post("/api/compat/browse");
+      if (!data.ok) {
+        orderStatus.textContent = data.error || "没有选择文件夹";
+        return;
+      }
+      orderFolder.value = data.path;
+      orderStatus.textContent = "";
+    });
+
+    orderPreview.addEventListener("click", async () => {
+      const path = orderFolder.value.trim();
+      if (!path) {
+        orderStatus.textContent = "先选文件夹";
+        return;
+      }
+      orderPreview.disabled = true;
+      orderLog.replaceChildren();
+      orderBox.hidden = true;
+      orderApply.disabled = true;
+      orderStatus.textContent = "正在读每个视频的拍摄时间…";
+      try {
+        const data = await post("/api/compat/order/preview", { folder: path });
+        if (!data.ok) throw new Error(data.error || "读取失败");
+        orderRows.replaceChildren();
+        for (const item of data.items) {
+          const tr = document.createElement("tr");
+          const when = document.createElement("td");
+          when.textContent = item.no_time ? "读不到时间" : item.when;
+          if (item.no_time) when.className = "no-time";
+          const old = document.createElement("td");
+          old.textContent = item.old;
+          const next = document.createElement("td");
+          next.textContent = item.new;
+          tr.append(when, old, next);
+          orderRows.appendChild(tr);
+        }
+        orderBox.hidden = data.items.length === 0;
+        for (const warning of data.warnings) addLine(orderLog, warning, true);
+        if (!data.items.length) {
+          orderStatus.textContent = "这个文件夹里没有要改名的视频（可能已经整理过，或者文件夹选错了）。";
+          return;
+        }
+        orderApply.disabled = data.changed === 0;
+        orderStatus.textContent = `共 ${data.items.length} 个视频，要改名 ${data.changed} 个。核对上面的新名字，没问题就点「开始改名」。`;
+      } catch (err) {
+        orderStatus.textContent = err.message || String(err);
+      } finally {
+        orderPreview.disabled = false;
+      }
+    });
+
+    orderApply.addEventListener("click", async () => {
+      const path = orderFolder.value.trim();
+      if (!path) return;
+      if (!confirm("会把视频改成上面那张表里的新名字，确定吗？（改名后可撤销）")) return;
+      orderApply.disabled = true;
+      orderPreview.disabled = true;
+      orderStatus.textContent = "正在改名…";
+      try {
+        const data = await post("/api/compat/order/apply", { folder: path });
+        if (!data.ok) throw new Error(data.error || "改名失败");
+        for (const warning of data.warnings || []) addLine(orderLog, warning, true);
+        orderStatus.textContent = `改完 ${data.renamed} 个。记录在 ${data.log}。现在可以去第二步转码，或者回首页开始命名。`;
+        orderApply.disabled = true;
+      } catch (err) {
+        orderStatus.textContent = err.message || String(err);
+      } finally {
+        orderPreview.disabled = false;
+      }
+    });
+
+    orderUndo.addEventListener("click", async () => {
+      const path = orderFolder.value.trim();
+      if (!path) {
+        orderStatus.textContent = "先选文件夹";
+        return;
+      }
+      if (!confirm("把上一次改的名字全部退回原样？")) return;
+      orderUndo.disabled = true;
+      try {
+        const data = await post("/api/compat/order/undo", { folder: path });
+        if (!data.ok) throw new Error(data.error || "撤销失败");
+        orderStatus.textContent = `退回了 ${data.restored} 个名字。`;
+        orderBox.hidden = true;
+        orderApply.disabled = true;
+      } catch (err) {
+        orderStatus.textContent = err.message || String(err);
+      } finally {
+        orderUndo.disabled = false;
+      }
+    });
 
     browse.addEventListener("click", async () => {
       status.textContent = "请在弹出的窗口里选择文件夹。";
-      const res = await fetch("/api/compat/browse", { method: "POST" });
-      const data = await res.json();
+      const data = await post("/api/compat/browse");
       if (!data.ok) {
         status.textContent = data.error || "没有选择文件夹";
         return;
@@ -58,12 +197,7 @@
       log.replaceChildren();
       status.textContent = "正在查看哪些视频需要转…";
       try {
-        const scanRes = await fetch("/api/compat/scan", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ folder: path }),
-        });
-        const scan = await scanRes.json();
+        const scan = await post("/api/compat/scan", { folder: path });
         if (!scan.ok) throw new Error(scan.error || "扫描失败");
         const todo = scan.items.filter((item) => item.action !== "skip");
         const skipped = scan.items.length - todo.length;
@@ -77,18 +211,13 @@
         for (const item of todo) {
           const label = item.action === "remux" ? "换封装" : "转码";
           status.textContent = `${label} ${done + 1}/${todo.length}：${item.name}`;
-          const res = await fetch("/api/compat/convert", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ path: item.path }),
-          });
-          const data = await res.json();
+          const data = await post("/api/compat/convert", { path: item.path });
           if (!data.ok) {
-            add(`${item.name} 失败：${data.error || "未知错误"}`, true);
+            addLine(log, `${item.name} 失败：${data.error || "未知错误"}`, true);
           } else if (data.action === "skip") {
-            add(`${item.name} 已跳过`);
+            addLine(log, `${item.name} 已跳过`);
           } else {
-            add(`${item.name} → ${data.output}`);
+            addLine(log, `${item.name} → ${data.output}`);
           }
           done += 1;
         }

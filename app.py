@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import compat_video
+import iphone_import
 from nq_label.web_annotator import app as nq_label_app
 from nq_name.web_namer import app as nq_name_app
 from q_label.web_annotator import app as q_label_app
@@ -93,8 +94,46 @@ def compat_convert():
     return jsonify(result)
 
 
-application = DispatcherMiddleware(
-    home,
+@home.post("/api/compat/order/preview")
+def compat_order_preview():
+    data = request.get_json(force=True) or {}
+    folder = (data.get("folder") or "").strip()
+    if not folder:
+        return jsonify({"ok": False, "error": "先选文件夹"}), 400
+    try:
+        result = iphone_import.plan(folder)
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return jsonify({"ok": True, **result})
+
+
+@home.post("/api/compat/order/apply")
+def compat_order_apply():
+    data = request.get_json(force=True) or {}
+    folder = (data.get("folder") or "").strip()
+    if not folder:
+        return jsonify({"ok": False, "error": "先选文件夹"}), 400
+    try:
+        result = iphone_import.apply(folder)
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return jsonify({"ok": True, **result})
+
+
+@home.post("/api/compat/order/undo")
+def compat_order_undo():
+    data = request.get_json(force=True) or {}
+    folder = (data.get("folder") or "").strip()
+    if not folder:
+        return jsonify({"ok": False, "error": "先选文件夹"}), 400
+    try:
+        result = iphone_import.undo(folder)
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return jsonify({"ok": True, **result})
+
+
+application = DispatcherMiddleware(    home,
     {
         "/nq-name": SlashFix(nq_name_app),
         "/nq-label": SlashFix(nq_label_app),

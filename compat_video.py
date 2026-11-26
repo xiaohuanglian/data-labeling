@@ -144,6 +144,9 @@ def _remux(src: Path, dst: Path) -> None:
             "0:v:0",
             "-map",
             "0:a?",
+            # 保留拍摄时间等原始元数据：排顺序要靠它，丢了就排不回来了。
+            "-map_metadata",
+            "0",
             "-c",
             "copy",
             "-movflags",
@@ -170,6 +173,9 @@ def _transcode(src: Path, dst: Path) -> None:
             "0:v:0",
             "-map",
             "0:a?",
+            # 保留拍摄时间等原始元数据：排顺序要靠它，丢了就排不回来了。
+            "-map_metadata",
+            "0",
             "-c:v",
             "libx264",
             "-preset",

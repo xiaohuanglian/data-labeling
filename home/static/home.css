@@ -89,6 +89,11 @@ main.sheet {
   max-width: 760px;
 }
 
+/* sheet 页把标题区和正文对齐到同一条左边线 */
+body:has(main.sheet) header {
+  width: min(760px, calc(100% - 40px));
+}
+
 .row {
   display: flex;
   gap: 8px;
@@ -139,6 +144,86 @@ button:disabled { opacity: 0.55; cursor: default; }
 #log .bad { color: #b91c1c; }
 
 header a { color: var(--accent); text-decoration: none; }
+
+main.sheet section + section {
+  margin-top: 40px;
+  padding-top: 28px;
+  border-top: 1px solid var(--line);
+}
+
+main.sheet h2 {
+  margin: 0 0 8px;
+  font-size: 20px;
+}
+
+.hint {
+  margin: 0 0 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.hint code,
+.lead code {
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: #eef5f3;
+  font-size: 0.92em;
+}
+
+.warn {
+  margin: 8px 0 0;
+  color: #b45309;
+  font-weight: 600;
+}
+
+.status {
+  margin: 12px 0 0;
+  color: var(--muted);
+}
+
+.log {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.log li {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  line-height: 1.5;
+}
+
+.log .bad { color: #b91c1c; }
+
+.scroll {
+  max-height: 380px;
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: auto;
+}
+
+.preview {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.preview th,
+.preview td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.preview thead th {
+  position: sticky;
+  top: 0;
+  background: var(--card);
+}
+
+.preview td.no-time { color: #b91c1c; }
 
 @media (max-width: 760px) {
   main { grid-template-columns: 1fr; }
