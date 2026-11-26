@@ -319,7 +319,7 @@ function renderSyncPreview() {
       }
     }
     if (preview.stamp_warn) {
-      lines.push("注意：各机位原片时间戳不一致，请先核对是否仍按顺序对齐。");
+      lines.push("注意：各机位拍摄时间差超过 1 分钟或读不到时间，请先核对是否仍按顺序对齐。");
     }
     if (preview.size_warn) {
       lines.push("注意：各机位文件大小差很多，请先核对是否仍按顺序对齐。");

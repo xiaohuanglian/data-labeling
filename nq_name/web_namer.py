@@ -77,6 +77,17 @@ def clip_stamp(name: str) -> str:
     return match.group(1) if match else ""
 
 
+# 四台手机的表不会完全同步，差几十秒属于正常；差得更多或读不到时间才提示。
+STAMP_TOLERANCE_SECONDS = 60
+
+
+def stamp_seconds(stamp: str) -> int:
+    """HHMMSS → 当天秒数；空值或格式不对返回 0。"""
+    if len(stamp) != 6 or not stamp.isdigit():
+        return 0
+    return int(stamp[0:2]) * 3600 + int(stamp[2:4]) * 60 + int(stamp[4:6])
+
+
 def clip_sort_key(folder: Path, name: str) -> tuple:
     """未命名原片按拍摄时间、再按相机片段号排序；已命名的排后面。
 
@@ -623,9 +634,11 @@ def sync_preview():
     rows = slot_files(old_path, parsed_old, unnamed_index)
     peers = [{k: v for k, v in row.items() if k != "path"} for row in rows]
     sizes = [p["size"] for p in peers if p["size"]]
-    stamps = {p["stamp"] for p in peers if p["stamp"]}
     size_warn = bool(sizes) and min(sizes) > 0 and max(sizes) / min(sizes) > 3
-    stamp_warn = len(stamps) > 1
+    seconds = [stamp_seconds(p["stamp"]) for p in peers if p["stamp"]]
+    missing_stamp = any(p["filename"] and not p["stamp"] for p in peers)
+    spread = max(seconds) - min(seconds) if len(seconds) > 1 else 0
+    stamp_warn = missing_stamp or spread > STAMP_TOLERANCE_SECONDS
     return jsonify(
         {
             "ok": True,
