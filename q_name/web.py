@@ -37,6 +37,8 @@ from q_name.logic import (
     compose_stem,
 )
 
+from capture_time import stamp_of
+
 mimetypes.add_type("video/mp4", ".mp4")
 mimetypes.add_type("video/quicktime", ".mov")
 mimetypes.add_type("video/x-m4v", ".m4v")
@@ -123,7 +125,7 @@ def config_payload() -> dict:
             "filename": name,
             "named": parsed is not None,
             "parsed": parsed,
-            "stamp": "",
+            "stamp": stamp_of(Path(folder), name) if folder else "",
             "unnamed_index": unnamed_names.index(name) if name in unnamed_names else None,
         })
     cameras = camera_payload()

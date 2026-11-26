@@ -67,6 +67,7 @@ CAMERA_TO_ANGLE = {v: k for k, v in ANGLE_TO_CAMERA.items()}
 CLIP_NO_RE = re.compile(r"_C(\d+)", re.IGNORECASE)
 
 
+from capture_time import order_key, stamp_of
 from pick_path import clean_user_path, pick_folder
 
 
@@ -76,15 +77,19 @@ def clip_stamp(name: str) -> str:
     return match.group(1) if match else ""
 
 
-def clip_sort_key(name: str) -> tuple:
-    """未命名原片按拍摄时间戳、再按相机片段号排序；已命名的排后面。"""
+def clip_sort_key(folder: Path, name: str) -> tuple:
+    """未命名原片按拍摄时间、再按相机片段号排序；已命名的排后面。
+
+    名字里带 A001_08131800_C005 这种戳的，直接用名字上的时间（不读文件）；
+    名字被 Windows 打乱（SVMU7668.MOV 这类）时，改读文件内部的拍摄时间。
+    """
     parsed = parse_stem(Path(name).stem)
     if parsed is not None:
-        return (1, name.casefold())
-    stamp = clip_stamp(name)
+        return (3, 0.0, 0, name.casefold())
     clip = CLIP_NO_RE.search(name)
     clip_no = int(clip.group(1)) if clip else 10**9
-    return (0, stamp, clip_no, name.casefold())
+    rank, value, namekey = order_key(folder, name)
+    return (rank, value, clip_no, namekey)
 
 
 def list_videos(folder: Path) -> list[str]:
@@ -95,7 +100,7 @@ def list_videos(folder: Path) -> list[str]:
         for p in folder.iterdir()
         if p.is_file() and p.suffix.lower() in VIDEO_EXTS and not p.name.startswith(".")
     ]
-    return sorted(files, key=clip_sort_key)
+    return sorted(files, key=lambda name: clip_sort_key(folder, name))
 
 
 def parse_camera_folder(path: Path) -> dict | None:
@@ -234,7 +239,7 @@ def slot_files(old_path: Path, parsed_old: dict | None, unnamed_index: int | Non
                 "named": parse_stem(sibling.stem) is not None,
                 "current": is_current,
                 "size": sibling.stat().st_size if sibling.is_file() else 0,
-                "stamp": clip_stamp(sibling.name),
+                "stamp": stamp_of(Path(info["folder"]), sibling.name),
             }
         )
     return rows
@@ -391,7 +396,7 @@ def get_config():
                 "filename": name,
                 "named": parsed is not None,
                 "parsed": parsed,
-                "stamp": clip_stamp(name),
+                "stamp": stamp_of(Path(folder), name),
                 "unnamed_index": unnamed_names.index(name) if name in unnamed_names else None,
             }
         )

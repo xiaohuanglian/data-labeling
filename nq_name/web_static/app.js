@@ -313,7 +313,7 @@ function renderSyncPreview() {
         lines.push(`${peer.camera}${tag}：找不到对应文件`);
       } else {
         const target = stem ? `${stem}${ext.toLowerCase()}` : "—";
-        const stamp = peer.stamp ? ` · ${peer.stamp}` : "";
+        const stamp = ` · ${peer.stamp || "读不到拍摄时间"}`;
         const size = peer.size ? ` · ${formatSize(peer.size)}` : "";
         lines.push(`${peer.camera}${tag}：${peer.filename}${stamp}${size} → ${target}`);
       }

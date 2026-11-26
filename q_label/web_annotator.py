@@ -19,6 +19,8 @@ from urllib.parse import unquote
 
 from pick_path import clean_user_path, pick_file, pick_folder
 
+from capture_time import sort_names
+
 import cv2
 from flask import Flask, jsonify, render_template, request, send_file
 
@@ -225,10 +227,14 @@ def next_csv_seq(rows: list[dict[str, str]]) -> int:
 
 
 def list_videos(folder: Path) -> list[str]:
-    return sorted(
-        [p.name for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTS],
-        key=str.lower,
-    )
+    folder = Path(folder)
+    if not folder.is_dir():
+        return []
+    names = [
+        p.name for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTS
+    ]
+    # 名字被 Windows 打乱时按文件内部的拍摄时间排，r 号顺序才和录制一致。
+    return sort_names(folder, names)
 
 
 def video_stem(filename: str) -> str:

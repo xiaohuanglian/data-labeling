@@ -14,6 +14,8 @@ from urllib.parse import unquote
 import cv2
 from flask import Flask, jsonify, render_template, request, send_file
 
+from capture_time import sort_names
+
 APP_DIR = Path(__file__).resolve().parent
 TEMPLATE_DIR = APP_DIR / "web_templates"
 STATIC_DIR = APP_DIR / "web_static"
@@ -427,10 +429,11 @@ def list_videos(folder: Path) -> list[str]:
     folder = Path(folder)
     if not folder.is_dir():
         return []
-    return sorted(
-        [p.name for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTS],
-        key=str.lower,
-    )
+    names = [
+        p.name for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTS
+    ]
+    # 名字被 Windows 打乱时按文件内部的拍摄时间排，顺序仍与录制一致。
+    return sort_names(folder, names)
 
 
 def action_folder_sort_key(folder: Path) -> tuple:

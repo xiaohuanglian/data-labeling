@@ -7,6 +7,8 @@ import csv
 import re
 from pathlib import Path
 
+from capture_time import order_key, stamp_of
+
 VIDEO_EXTS = {".mov", ".mp4", ".m4v", ".avi", ".mkv", ".webm"}
 SKIP_DIR_NAME = "作废"
 LOOKUP_NAME = "对照表.csv"
@@ -231,13 +233,23 @@ def clip_stamp(name: str) -> str:
     return match.group(1) if match else ""
 
 
-def sort_key(name: str) -> tuple:
-    if parse_coarse(Path(name).stem) is not None:
-        return (1, name.casefold())
-    stamp = clip_stamp(name)
+def clip_sort_key(folder: Path, name: str) -> tuple:
+    """未命名原片按拍摄时间、再按片段号排序；已命名的排后面。
+
+    名字里带 A001_08131800_C005 这种戳的，直接用名字上的时间（不读文件）；
+    名字被 Windows 打乱（SVMU7668.MOV 这类）时，改读文件内部的拍摄时间。
+    """
+    parsed = parse_coarse(Path(name).stem)
+    if parsed is not None:
+        return (3, 0.0, 0, name.casefold())
     clip = CLIP_NO_RE.search(name)
     clip_no = int(clip.group(1)) if clip else 10**9
-    return (0, stamp, clip_no, name.casefold())
+    rank, value, namekey = order_key(folder, name)
+    return (rank, value, clip_no, namekey)
+
+
+def sort_key(folder: Path, name: str) -> tuple:
+    return clip_sort_key(folder, name)
 
 
 def list_videos(folder: Path) -> list[str]:
@@ -248,7 +260,7 @@ def list_videos(folder: Path) -> list[str]:
         for p in folder.iterdir()
         if p.is_file() and p.suffix.lower() in VIDEO_EXTS and not p.name.startswith(".")
     ]
-    return sorted(files, key=sort_key)
+    return sorted(files, key=lambda name: clip_sort_key(folder, name))
 
 
 def cam_code_from_dirname(name: str) -> str | None:
@@ -392,7 +404,7 @@ def slot_files(current: Path, cameras: list[tuple[str, Path]]) -> list[dict]:
             "folder": folder,
             "path": sibling,
             "missing": False,
-            "stamp": clip_stamp(sibling.name),
+            "stamp": stamp_of(folder, sibling.name),
             "size": sibling.stat().st_size,
         })
     return rows
