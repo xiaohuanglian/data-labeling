@@ -9,3 +9,6 @@ build/
 dist/
 .shots/
 .pyinstaller-cache/
+
+# 本地归档：同步前备份、截图、旧核查文档（不进仓库）
+_归档/
