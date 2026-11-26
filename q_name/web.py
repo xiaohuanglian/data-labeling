@@ -44,6 +44,7 @@ mimetypes.add_type("video/x-m4v", ".m4v")
 APP_DIR = Path(__file__).resolve().parent
 app = Flask(
     __name__,
+    instance_path=str(APP_DIR / "instance"),
     template_folder=str(APP_DIR / "web_templates"),
     static_folder=str(APP_DIR / "web_static"),
     static_url_path="/static",

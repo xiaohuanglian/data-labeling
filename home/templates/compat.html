@@ -9,8 +9,8 @@
 <body>
   <header>
     <p class="eyebrow"><a href="/">数据标注</a></p>
-    <h1>iPhone 视频转成 Windows 能播的 MP4</h1>
-    <p class="lead">点「选择文件夹」。相机已设为「兼容性最佳」时，新视频是 H.264：MP4 会跳过，.mov 只换封装，很快。以前用「高效」拍的 HEVC 才会整段转码，比较久。原来的文件挪到同目录的 iphone原片。</p>
+    <h1>iPhone 视频转成 H.264 MP4</h1>
+    <p class="lead">点「选择文件夹」。相机已设为「兼容性最佳」时，新视频是 H.264，不会重编码；以前用「高效」拍的 HEVC 才会转码。转换结果统一写成同名 .mp4，主文件名不变；原来的文件挪到同目录的 iphone原片。已经是 H.264 的 .mp4 会跳过，H.264 的 .mov 只换封装。</p>
   </header>
   <main class="sheet">
     <div class="row">
@@ -69,7 +69,7 @@
         const skipped = scan.items.length - todo.length;
         if (!todo.length) {
           status.textContent = scan.items.length
-            ? `这 ${scan.items.length} 个视频已经是普通 MP4，不用转。`
+            ? `这 ${scan.items.length} 个视频已经是 H.264 MP4，不用转。`
             : "这个文件夹里没有视频。";
           return;
         }
@@ -92,7 +92,7 @@
           }
           done += 1;
         }
-        status.textContent = `完成。处理 ${todo.length} 个，跳过 ${skipped} 个。原文件在各自目录的 iphone原片 里。`;
+        status.textContent = `完成。处理 ${todo.length} 个，跳过 ${skipped} 个。结果已统一为 .mp4，原文件在 iphone原片 里。`;
       } catch (err) {
         status.textContent = err.message || String(err);
       } finally {

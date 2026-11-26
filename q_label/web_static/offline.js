@@ -70,8 +70,8 @@ function frameText(t) {
 }
 
 function phase() {
-  if (state.ends.length < state.starts.length) return "end";
   if (state.peaks.length < state.starts.length) return "peak";
+  if (state.ends.length < state.starts.length) return "end";
   return "start";
 }
 
@@ -81,8 +81,8 @@ function nextPrompt() {
   const step = phase();
   const n = state.starts.length + (step === "start" ? 1 : 0);
   if (step === "start") return `Rep ${n} 起始 I`;
-  if (step === "end") return `Rep ${state.starts.length} 结束 E`;
-  return `Rep ${state.starts.length} 峰值 P`;
+  if (step === "peak") return `Rep ${state.starts.length} 峰值 P`;
+  return `Rep ${state.starts.length} 结束 E`;
 }
 
 function renderReps() {
@@ -94,19 +94,18 @@ function renderReps() {
   const done = state.starts.length && state.starts.length === state.ends.length && state.starts.length === state.peaks.length
     ? state.starts.length
     : Math.max(0, state.starts.length - (phase() === "start" ? 0 : 1));
-  $("markCount").textContent = `${done} 段 / 建议 ${take.rep_count}`;
+  $("markCount").textContent = `已标 ${done} 段`;
   $("lblNextMark").textContent = nextPrompt();
   $("lblPrompt").textContent = nextPrompt();
 
   for (let i = 0; i < n; i += 1) {
     const row = document.createElement("div");
     row.className = "segment-row";
-    const r = take.r_start + i;
     row.innerHTML = `
-      <strong>r${String(r).padStart(3, "0")}</strong>
+      <strong>第 ${i + 1} 段</strong>
       <span>起始 ${frameText(state.starts[i])}</span>
-      <span>结束 ${frameText(state.ends[i])}</span>
       <span>峰值 ${frameText(state.peaks[i])}</span>
+      <span>结束 ${frameText(state.ends[i])}</span>
     `;
     box.appendChild(row);
   }
@@ -116,12 +115,16 @@ function fillTakeInfo() {
   const take = currentTake();
   if (!take) return;
   $("kindBadge").textContent = state.sync ? "同步切各机位" : "只切当前视频";
+  $("btnExport").textContent = state.sync
+    ? "按同一组时间切各机位，继续标下一条"
+    : "只切当前这一条，继续标下一条";
   $("infoAction").textContent = `${take.action_cn} (${take.action})`;
   $("infoSide").textContent = take.side || "-";
   $("infoPractice").textContent = take.practice || "—";
   $("infoRange").textContent = take.range_judgement || "—";
-  $("infoR").textContent = `建议 r${String(take.r_start).padStart(3, "0")} 起，约 ${take.rep_count} 段`;
-  $("infoNeed").textContent = "每段：起始、结束、峰值。少标的不会剪";
+  const rFrom = `r${String(Number(take.r_start) || 1).padStart(3, "0")}`;
+  $("infoR").textContent = `命名时写了 ${rFrom}。这个号若已有片子，会从后面的空号接着编，不会覆盖。`;
+  $("infoNeed").textContent = "每段按顺序：起始、峰值、结束。少标的不会剪";
   $("lblTakeMeta").textContent = `t${String(take.take).padStart(2, "0")} · ${take.keep ? "有效" : "作废"}`;
   $("btnMarkStart").disabled = false;
 }
@@ -159,7 +162,7 @@ function markStart() {
   const take = currentTake();
   if (!take) return;
   if (phase() !== "start") {
-    setStatus("先把当前这段的结束和峰值标完", false);
+    setStatus("先把当前这段的峰值和结束标完", false);
     return;
   }
   const t = currentTime();
@@ -170,39 +173,17 @@ function markStart() {
   setStatus(`起始 ${frameText(t)}`);
 }
 
-function markEnd() {
-  const take = currentTake();
-  if (!take) return;
-  if (phase() !== "end") {
-    setStatus("先标起始", false);
-    return;
-  }
-  const t = currentTime();
-  const start = state.starts[state.starts.length - 1];
-  if (t <= start) {
-    setStatus("结束要晚于起始", false);
-    return;
-  }
-  state.ends.push(t);
-  state.history.push({ type: "end", value: t });
-  renderReps();
-  saveDraft();
-  setStatus(`结束 ${frameText(t)}`);
-}
-
 function markPeak() {
   const take = currentTake();
   if (!take) return;
   if (phase() !== "peak") {
-    setStatus("先标这段的起始和结束", false);
+    setStatus(phase() === "end" ? "这段峰值已经标过了" : "先标起始", false);
     return;
   }
   const t = currentTime();
-  const i = state.peaks.length;
-  const start = state.starts[i];
-  const end = state.ends[i];
-  if (t < start - 0.05 || t > end + 0.05) {
-    setStatus("峰值要落在起始和结束之间", false);
+  const start = state.starts[state.starts.length - 1];
+  if (t < start - 0.05) {
+    setStatus("峰值要晚于起始", false);
     return;
   }
   state.peaks.push(t);
@@ -210,6 +191,32 @@ function markPeak() {
   renderReps();
   saveDraft();
   setStatus(`峰值 ${frameText(t)}`);
+}
+
+function markEnd() {
+  const take = currentTake();
+  if (!take) return;
+  if (phase() !== "end") {
+    setStatus("先标起始和峰值", false);
+    return;
+  }
+  const t = currentTime();
+  const i = state.ends.length;
+  const start = state.starts[i];
+  const peak = state.peaks[i];
+  if (!(t > start)) {
+    setStatus("结束要晚于起始", false);
+    return;
+  }
+  if (Number.isFinite(peak) && t + 0.05 < peak) {
+    setStatus("结束要晚于峰值", false);
+    return;
+  }
+  state.ends.push(t);
+  state.history.push({ type: "end", value: t });
+  renderReps();
+  saveDraft();
+  setStatus(`结束 ${frameText(t)}`);
 }
 
 function undoMark() {
@@ -252,12 +259,13 @@ async function loadVideo() {
     setStatus(`${state.previewCam || "这条"} 没有文件`, false);
     return;
   }
+  const cam = state.previewCam || camFor(take);
   const video = $("video");
-  video.src = `${API}/video/${take.take}/${state.previewCam || camFor(take)}?t=${Date.now()}`;
+  video.src = `${API}/video/${take.take}/${cam}?t=${Date.now()}`;
   $("videoPlaceholder").hidden = true;
   $("lblFilename").textContent = filename;
   try {
-    const meta = await api(`/video/${take.take}/${state.cam}/meta`);
+    const meta = await api(`/video/${take.take}/${cam}/meta`);
     state.fps = Number(meta.fps) || 30;
     state.duration = Number(meta.duration) || 0;
   } catch (err) {
@@ -265,12 +273,28 @@ async function loadVideo() {
   }
 }
 
+function mediaDuration() {
+  const video = $("video");
+  if (video && Number.isFinite(video.duration) && video.duration > 0 && video.duration !== Infinity) {
+    return video.duration;
+  }
+  return state.duration > 0 ? state.duration : 0;
+}
+
+function seekVideo(seconds) {
+  const video = $("video");
+  if (!video) return;
+  const dur = mediaDuration();
+  const next = dur > 0 ? Math.min(dur, Math.max(0, seconds)) : Math.max(0, seconds);
+  video.currentTime = next;
+}
+
 function tick() {
   const t = currentTime();
   $("lblHms").textContent = formatHms(t);
   $("lblSec").textContent = t.toFixed(3);
-  if (!state.seeking && state.duration > 0) {
-    $("seekBar").value = String(Math.round((t / state.duration) * 1000));
+  if (!state.seeking && mediaDuration() > 0) {
+    $("seekBar").value = String(Math.round((t / mediaDuration()) * 1000));
   }
 }
 
@@ -326,7 +350,7 @@ function applyJobs(jobs) {
       setStatus(
         miss
           ? `后台已完成，写出 ${lastDone.result.rows} 行；缺 ${miss}`
-          : `后台已完成，写出 ${lastDone.result.rows} 行、${(lastDone.result.clips || []).length} 个文件`
+          : `后台已完成，写出 ${lastDone.result.rows} 行、${(lastDone.result.clips || []).length} 个文件${lastDone.result.r_start ? `，从 r${String(lastDone.result.r_start).padStart(3, "0")} 起` : ""}`
       );
     }
   }
@@ -464,15 +488,22 @@ function bind() {
     $("btnPlay").textContent = "播放";
   });
   $("video").addEventListener("timeupdate", tick);
+  $("video").addEventListener("loadedmetadata", () => {
+    if (mediaDuration() > 0) state.duration = mediaDuration();
+  });
   $("seekBar").addEventListener("input", () => {
     state.seeking = true;
-    if (state.duration > 0) {
-      $("video").currentTime = (Number($("seekBar").value) / 1000) * state.duration;
-    }
+    seekVideo((Number($("seekBar").value) / 1000) * mediaDuration());
+    tick();
   });
-  $("seekBar").addEventListener("change", () => {
+  const finishSeek = () => {
+    state.seeking = true;
+    seekVideo((Number($("seekBar").value) / 1000) * mediaDuration());
     state.seeking = false;
-  });
+    tick();
+  };
+  $("seekBar").addEventListener("change", finishSeek);
+  $("seekBar").addEventListener("pointerup", finishSeek);
   $("btnMarkStart").onclick = markStart;
   $("btnMarkEnd").onclick = markEnd;
   $("btnMarkPeak").onclick = markPeak;
@@ -498,8 +529,21 @@ function bind() {
 
   document.addEventListener("keydown", (e) => {
     if ($("workspace").hidden) return;
-    const tag = (e.target && e.target.tagName) || "";
-    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    const target = e.target;
+    const tag = (target && target.tagName) || "";
+    const inputType = (target && target.type || "").toLowerCase();
+    const typing = tag === "TEXTAREA" || (tag === "INPUT" && inputType !== "range");
+    const frame = 1 / (state.fps || 30);
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      if (typing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const delta = e.key === "ArrowLeft" ? -frame : frame;
+      seekVideo(currentTime() + delta);
+      tick();
+      return;
+    }
+    if (typing || tag === "SELECT") return;
     if (e.code === "Space") {
       e.preventDefault();
       $("btnPlay").click();
@@ -518,14 +562,8 @@ function bind() {
     } else if (e.key === "Enter") {
       e.preventDefault();
       exportTake();
-    } else if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      $("video").currentTime = Math.max(0, currentTime() - 1 / 30);
-    } else if (e.key === "ArrowRight") {
-      e.preventDefault();
-      $("video").currentTime = currentTime() + 1 / 30;
     }
-  });
+  }, true);
 }
 
 bind();

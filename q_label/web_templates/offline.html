@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>线下切分标注 - 视频标注工具</title>
-  <link rel="stylesheet" href="static/style.css?v=22" />
+  <link rel="stylesheet" href="static/style.css?v=23" />
 </head>
 <body>
   <header class="topbar">
@@ -13,7 +13,7 @@
       <div class="logo">VA</div>
       <div>
         <h1>量化标注</h1>
-        <p>线下切分 · 四机同步切 · 导出 sq_s004_r001_c0</p>
+        <p>线下切分 · 默认只切当前这一条</p>
       </div>
     </div>
     <div class="topbar-actions">
@@ -123,12 +123,12 @@
             <button class="btn secondary" id="btnPrevTake">上一条</button>
             <button class="btn primary lg" id="btnPlay">播放</button>
             <button class="btn secondary" id="btnMarkStart">起始 I</button>
-            <button class="btn secondary" id="btnMarkEnd">结束 E</button>
             <button class="btn secondary" id="btnMarkPeak">峰值 P</button>
+            <button class="btn secondary" id="btnMarkEnd">结束 E</button>
             <button class="btn ghost" id="btnUndo">撤销</button>
             <button class="btn secondary" id="btnNextTake">下一条</button>
           </div>
-          <p class="hint center">空格播放 · I 起始 · E 结束 · P 峰值 · Backspace 撤销 · Enter 剪切并下一条 · ← → 逐帧。没标的段不会剪。</p>
+          <p class="hint center">空格播放 · I 起始 · P 峰值 · E 结束 · ← → 逐帧 · Backspace 撤销 · Enter 剪切并下一条。没标的段不会剪。</p>
         </div>
       </div>
 
@@ -156,12 +156,12 @@
           </div>
           <div class="segments-list" id="repList"></div>
 
-          <button class="btn success full" id="btnExport" type="button">交后台切四机，继续标下一条</button>
+          <button class="btn success full" id="btnExport" type="button">只切当前这一条，继续标下一条</button>
           <p class="status" id="statusMsg"></p>
         </div>
       </aside>
     </section>
   </main>
-  <script src="static/offline.js?v=10"></script>
+  <script src="static/offline.js?v=14"></script>
 </body>
 </html>

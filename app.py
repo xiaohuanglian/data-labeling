@@ -39,6 +39,7 @@ class SlashFix:
 
 home = Flask(
     "home",
+    instance_path=str(ROOT / "instance"),
     template_folder=str(ROOT / "home" / "templates"),
     static_folder=str(ROOT / "home" / "static"),
     static_url_path="/home-static",
@@ -103,7 +104,36 @@ application = DispatcherMiddleware(
 )
 
 
+def ensure_tools() -> None:
+    """网页打开前确认依赖和自带的剪切程序都在。缺了就退出，不打开浏览器。"""
+    missing = []
+    for name, module in (("opencv-python", "cv2"), ("Pillow", "PIL"), ("flask", "flask")):
+        try:
+            __import__(module)
+        except ImportError:
+            missing.append(name)
+    ffmpeg = ""
+    try:
+        ffmpeg = compat_video.get_ffmpeg()
+    except Exception:
+        missing.append("imageio-ffmpeg")
+    if "imageio-ffmpeg" not in missing and (not ffmpeg or not Path(ffmpeg).is_file()):
+        missing.append("imageio-ffmpeg")
+    if missing:
+        print("工具还没准备好，网页不会打开。")
+        print("缺少：" + "、".join(missing))
+        print("请重新双击 run.bat（Mac 用 run.sh）；如果用的是 exe，请重新打包。")
+        raise SystemExit(1)
+    print("  剪切组件已就绪")
+
+
 def main() -> None:
+    if len(sys.argv) >= 5 and sys.argv[1] == "--pick-tk":
+        from pick_path import pick_tk
+
+        pick_tk(sys.argv[2], sys.argv[3], sys.argv[4])
+        return
+    ensure_tools()
     port = int(os.environ.get("PORT", "8780"))
     url = f"http://127.0.0.1:{port}"
     print(f"\n  数据标注: {url}")

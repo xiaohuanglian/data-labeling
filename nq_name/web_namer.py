@@ -45,6 +45,7 @@ RAW_STAMP_RE = re.compile(r"^A\d{3}_(\d{8})_C(\d+)", re.IGNORECASE)
 
 app = Flask(
     __name__,
+    instance_path=str(APP_DIR / "instance"),
     template_folder=str(APP_DIR / "web_templates"),
     static_folder=str(APP_DIR / "web_static"),
     static_url_path="/static",

@@ -66,6 +66,7 @@ ALL_DONE_MSG = "该文件夹中的所有视频均已标注完成，可以退出�
 
 app = Flask(
     __name__,
+    instance_path=str(APP_DIR / "instance"),
     template_folder=str(TEMPLATE_DIR),
     static_folder=str(STATIC_DIR),
     static_url_path="/static",

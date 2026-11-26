@@ -1,15 +1,17 @@
 # -*- coding: utf-8 -*-
-"""把 iPhone 的 HEVC/.mov 转成 Windows 浏览器和 OpenCV 都能打开的 H.264 MP4。
+"""把 iPhone 的 HEVC/.mov 转成 H.264 MP4。
 
 用的是项目已有的 imageio-ffmpeg，不另装编码器。
-已经是 H.264 MP4 的文件跳过。H.264 的 .mov 只改封装，不重编码。
-HEVC 会重编码。成功后原文件挪到同目录的 iphone原片，列表里不再出现。
+转换结果统一写成同名 .mp4，主文件名不变；原文件挪到同目录的 iphone原片。
+已经是 H.264 MP4 的文件跳过。H.264 的 .mov 只换封装，不重编码。
+HEVC 会重编码。
 """
 
 from __future__ import annotations
 
 import os
 import subprocess
+import uuid
 from pathlib import Path
 
 VIDEO_EXTS = {".mov", ".mp4", ".m4v", ".avi", ".mkv", ".webm"}
@@ -34,14 +36,28 @@ def pick_folder() -> str:
     return choose("选择 iPhone 视频所在文件夹")
 
 
+def _unlink_quietly(path: Path | None) -> None:
+    if path is None:
+        return
+    try:
+        if path.exists():
+            path.unlink()
+    except OSError:
+        pass
+
+
 def video_codec(path: Path) -> str:
-    result = subprocess.run(
-        [get_ffmpeg(), "-hide_banner", "-i", str(path)],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    src, source_link = _ascii_source(path)
+    try:
+        result = subprocess.run(
+            [get_ffmpeg(), "-hide_banner", "-i", str(src)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        _unlink_quietly(source_link)
     text = (result.stderr or "") + (result.stdout or "")
     for line in text.splitlines():
         if "Video:" not in line:
@@ -132,6 +148,8 @@ def _remux(src: Path, dst: Path) -> None:
             "copy",
             "-movflags",
             "+faststart",
+            "-f",
+            "mp4",
             str(dst),
         ]
     )
@@ -170,9 +188,28 @@ def _transcode(src: Path, dst: Path) -> None:
             "160k",
             "-movflags",
             "+faststart",
+            "-f",
+            "mp4",
             str(dst),
         ]
     )
+
+
+def _ascii_temp(path: Path, suffix: str) -> Path:
+    """同目录下的临时文件名只含 ASCII，避免 Windows 上的中文路径问题。"""
+    return path.parent / f".~compat-{uuid.uuid4().hex}{suffix}"
+
+
+def _ascii_source(path: Path) -> tuple[Path, Path | None]:
+    """给 ffmpeg 一个 ASCII 入口；优先硬链接，失败就退回原路径。"""
+    if str(path).isascii():
+        return path, None
+    link = path.parent / f".~compat-src-{uuid.uuid4().hex}{path.suffix.lower()}"
+    try:
+        os.link(path, link)
+        return link, link
+    except OSError:
+        return path, None
 
 
 def convert_file(file_path: str) -> dict:
@@ -183,23 +220,30 @@ def convert_file(file_path: str) -> dict:
     action = plan_action(codec, path.suffix)
     if action == "skip":
         return {"ok": True, "action": "skip", "name": path.name, "codec": codec}
+
+    # 主文件名不变，扩展名统一成 .mp4。
     desired = path.with_suffix(".mp4")
-    if desired.exists() and desired.resolve() != path.resolve():
-        raise FileExistsError(f"已有 {desired.name}，没有覆盖")
-    tmp = path.parent / f".~compat-{path.stem}.mp4"
-    if tmp.exists():
-        tmp.unlink()
+    if desired != path and desired.exists():
+        try:
+            same_file = desired.samefile(path)
+        except OSError:
+            same_file = desired.resolve() == path.resolve()
+        if not same_file:
+            raise FileExistsError(f"已有 {desired.name}，没有覆盖")
+
+    tmp = _ascii_temp(path, ".mp4")
+    src, source_link = _ascii_source(path)
     try:
         if action == "remux":
             try:
-                _remux(path, tmp)
+                _remux(src, tmp)
             except RuntimeError:
                 action = "transcode"
                 if tmp.exists():
                     tmp.unlink()
-                _transcode(path, tmp)
+                _transcode(src, tmp)
         else:
-            _transcode(path, tmp)
+            _transcode(src, tmp)
         if not tmp.is_file() or tmp.stat().st_size < 1000:
             raise RuntimeError("转换结果是空的")
         archive = path.parent / "iphone原片"
@@ -217,6 +261,8 @@ def convert_file(file_path: str) -> dict:
         if tmp.exists():
             tmp.unlink()
         raise
+    finally:
+        _unlink_quietly(source_link)
     return {
         "ok": True,
         "action": action,

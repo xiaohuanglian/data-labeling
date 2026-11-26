@@ -7,7 +7,7 @@ from __future__ import annotations
 import csv
 import io
 import json
-import shutil
+import re
 import subprocess
 import zipfile
 import xml.etree.ElementTree as ET
@@ -77,11 +77,15 @@ CAMS = ("c0", "c90", "c180", "c270")
 
 
 def find_ffmpeg() -> str:
-    for candidate in ("ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
-        path = shutil.which(candidate) if "/" not in candidate else candidate
-        if path and Path(path).is_file():
-            return str(path)
-    raise RuntimeError("未找到 ffmpeg。请先执行：brew install ffmpeg")
+    """用项目依赖 imageio-ffmpeg 自带的程序，不要求同事另装。"""
+    try:
+        import imageio_ffmpeg
+    except ImportError as exc:
+        raise RuntimeError("剪切组件还没装好。请关掉页面，重新双击 run.bat（Mac 用 run.sh）。") from exc
+    path = imageio_ffmpeg.get_ffmpeg_exe()
+    if not path or not Path(path).is_file():
+        raise RuntimeError("剪切组件还没装好。请关掉页面，重新双击 run.bat（Mac 用 run.sh）。")
+    return str(path)
 
 
 def parse_r_range(text: str) -> tuple[int, int]:
@@ -430,6 +434,118 @@ def ensure_labels_csv(output: Path) -> Path:
     return path
 
 
+_CLIP_NAME = re.compile(r"^(?P<action>[a-z]+)_(?P<user>s\d+)_r(?P<r>\d+)_", re.I)
+
+
+def clip_identity(name: str) -> tuple[str, str, int] | None:
+    match = _CLIP_NAME.match(Path(name).name)
+    if not match:
+        return None
+    return match.group("action").lower(), match.group("user").lower(), int(match.group("r"))
+
+
+def _clip_dirs(output: Path) -> list[Path]:
+    found = []
+    for name in (PROCESSED_DIR_NAME, "clips"):
+        path = output / name
+        if path.is_dir() and path not in found:
+            found.append(path)
+    return found
+
+
+def clip_cam(name: str) -> str:
+    match = re.search(r"_(c270|c180|c90|c0)\.[^.]+$", Path(name).name, re.I)
+    return match.group(1).lower() if match else ""
+
+
+def _r_usage(output: Path, action: str, user: str) -> dict[int, int | None]:
+    """同一动作、同一用户已经占用的 r。值是现场序号；对不上序号的记为 None。"""
+    usage: dict[int, int | None] = {}
+    for clips in _clip_dirs(output):
+        for path in clips.iterdir():
+            if not path.is_file():
+                continue
+            ident = clip_identity(path.name)
+            if ident and ident[0] == action and ident[1] == user:
+                usage.setdefault(ident[2], None)
+    label_file = labels_path(output)
+    if label_file.is_file():
+        with label_file.open("r", encoding="utf-8-sig", newline="") as handle:
+            for row in csv.DictReader(handle):
+                ident = clip_identity(row.get("文件名称") or "")
+                if not ident or ident[0] != action or ident[1] != user:
+                    continue
+                note = row.get("备注") or ""
+                take_match = re.match(r"t(\d+)", note)
+                if take_match:
+                    usage[ident[2]] = int(take_match.group(1))
+                else:
+                    usage.setdefault(ident[2], None)
+    return usage
+
+
+def choose_r_start(output: Path, action: str, user: str, take: int, suggested: int, count: int) -> int:
+    """建议号只在空闲时使用。被别的视频占用时，从已有最大号的下一个开始。"""
+    usage = _r_usage(output, action, user)
+    others = {number for number, owner in usage.items() if owner != int(take)}
+    own = {number for number, owner in usage.items() if owner == int(take)}
+    count = max(1, int(count))
+    if own:
+        start = min(own)
+        if all(start + offset not in others for offset in range(count)):
+            return start
+    start = max(1, int(suggested))
+    if any(start + offset in others for offset in range(count)):
+        start = max(others) + 1
+    return start
+
+
+def remove_replaced_clips(output: Path, action: str, user: str, take: int, cams: set[str], keep: set[str]) -> None:
+    """只删本次重新导出的机位里多出来的旧片，不动其他机位。"""
+    usage = _r_usage(output, action, user)
+    own = {number for number, owner in usage.items() if owner == int(take)}
+    cam_set = {item.lower() for item in cams}
+    if not own or not cam_set:
+        return
+    for clips in _clip_dirs(output):
+        for path in list(clips.iterdir()):
+            ident = clip_identity(path.name)
+            if not path.is_file() or not ident:
+                continue
+            if ident[0] != action or ident[1] != user or ident[2] not in own:
+                continue
+            if clip_cam(path.name) not in cam_set or path.name in keep:
+                continue
+            path.unlink()
+    label_file = labels_path(output)
+    if not label_file.is_file():
+        return
+    with label_file.open("r", encoding="utf-8-sig", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    kept_rows = []
+    for row in rows:
+        name = row.get("文件名称") or ""
+        ident = clip_identity(name)
+        note = row.get("备注") or ""
+        same_take = bool(re.match(rf"t{int(take):02d}\b", note))
+        drop = (
+            ident
+            and ident[0] == action
+            and ident[1] == user
+            and ident[2] in own
+            and same_take
+            and clip_cam(name) in cam_set
+            and name not in keep
+        )
+        if not drop:
+            kept_rows.append(row)
+    with label_file.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=LABEL_HEADERS)
+        writer.writeheader()
+        for row in kept_rows:
+            writer.writerow({key: row.get(key, "") for key in LABEL_HEADERS})
+
+
 def upsert_label_rows(output: Path, new_rows: list[dict[str, str]]) -> None:
     path = ensure_labels_csv(output)
     existing = []
@@ -540,7 +656,14 @@ def export_take(
     segs = build_segments(starts, ends, peaks, duration)
     user_id = (user.get("user_id") or "s004").strip().lower()
     action = take_info["action"]
-    r0 = int(take_info["r_start"])
+    r0 = choose_r_start(
+        output,
+        action,
+        user_id,
+        int(take_info["take"]),
+        int(take_info["r_start"]),
+        len(segs),
+    )
     clips_dir = processed_dir(output)
     written = []
     label_rows = []
@@ -596,6 +719,7 @@ def export_take(
                 "备注": f"t{take_info['take']:02d};src_peak={seg['peak_src']:.3f};review={review_cam}",
             })
 
+    remove_replaced_clips(output, action, user_id, int(take_info["take"]), set(cut_cams), set(written))
     upsert_label_rows(output, label_rows)
     progress = read_progress(output)
     done = {str(item) for item in progress.get("done", [])}
@@ -615,6 +739,7 @@ def export_take(
         raise RuntimeError(f"{review} 没有切出视频")
     return {
         "clips": written,
+        "r_start": r0,
         "rows": len(label_rows),
         "segments": segs,
         "missing": missing,

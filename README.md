@@ -9,7 +9,15 @@ cd "/Users/mac/Desktop/数据标注"
 
 浏览器打开 http://127.0.0.1:8780
 
-Windows 上双击 `run.bat`。点「浏览」选择文件夹。iPhone 若已改成「兼容性最佳」，新视频一般不用整段转码；旧的 HEVC 仍先开首页的「iPhone 转码」。原文件会进同目录的 `iphone原片`。
+Windows 上双击 `run.bat`。点「浏览」选择文件夹。iPhone 若已改成「兼容性最佳」，新视频一般不用整段转码；旧的 HEVC 仍先开首页的「iPhone 转码」。转码后主文件名不变，扩展名统一为 .mp4。原文件会进同目录的 `iphone原片`。
+
+## 打包成 Windows exe
+
+在 Windows 机器上双击 `build_exe.bat`。脚本会创建 `.venv-build`、安装依赖，并按 `data_labeling.spec` 打包，输出 `dist\DataLabeling.exe`。建议用 Python 3.12（脚本会优先找 `py -3.12`）。
+
+PyInstaller 不能从 Mac 直接生成 Windows exe，所以这一步必须在 Windows 上执行。生成的 exe 是单文件，双击后启动本地服务并自动打开浏览器；首次启动会解压依赖，多等几秒。exe 会带一个控制台窗口，关掉窗口就停止服务；未签名的 exe 首次运行可能被 SmartScreen 拦一下，选「更多信息 → 仍要运行」。
+
+不想在 Windows 上装 Python 的话，也可以把这个仓库推到 GitHub，在 Actions 里手动运行 `Build Windows exe`，下载 `DataLabeling-windows` artifact。
 
 | 入口 | 做什么 | 文件名 |
 |---|---|---|

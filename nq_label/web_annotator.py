@@ -41,6 +41,7 @@ VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm"}
 
 app = Flask(
     __name__,
+    instance_path=str(APP_DIR / "instance"),
     template_folder=str(TEMPLATE_DIR),
     static_folder=str(STATIC_DIR),
     static_url_path="/static",

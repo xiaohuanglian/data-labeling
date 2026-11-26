@@ -84,6 +84,33 @@ root.destroy()
 sys.stdout.buffer.write(str(path).encode("utf-8"))
 """
 
+
+def pick_tk(prompt: str, kind: str, out_path: str) -> None:
+    """打包成 exe 后，由同一个程序用 --pick-tk 调起 Tk 选择框。"""
+    from tkinter import Tk, filedialog
+
+    root = Tk()
+    root.withdraw()
+    try:
+        try:
+            root.attributes("-topmost", True)
+        except Exception:
+            pass
+        root.update()
+        if kind == "dir":
+            path = filedialog.askdirectory(title=prompt, parent=root) or ""
+        else:
+            path = filedialog.askopenfilename(
+                title=prompt,
+                parent=root,
+                filetypes=[("CSV", "*.csv"), ("所有文件", "*.*")],
+            ) or ""
+    finally:
+        root.destroy()
+    with open(out_path, "w", encoding="utf-8") as handle:
+        handle.write(str(path))
+
+
 _PS_PICK = r"""
 $ErrorActionPreference = "Stop"
 Add-Type -TypeDefinition @"
@@ -160,6 +187,27 @@ def _hidden_startupinfo():
 
 
 def _pick_windows_tk(prompt: str, kind: str) -> str | None:
+    if getattr(sys, "frozen", False):
+        fd, out_path = tempfile.mkstemp(prefix="pick-tk-", suffix=".txt")
+        os.close(fd)
+        try:
+            result = subprocess.run(
+                [sys.executable, "--pick-tk", prompt, kind, out_path],
+                check=False,
+                capture_output=True,
+                startupinfo=_hidden_startupinfo(),
+            )
+            if result.returncode != 0:
+                return None
+            with open(out_path, encoding="utf-8") as handle:
+                return handle.read()
+        except OSError:
+            return None
+        finally:
+            try:
+                os.remove(out_path)
+            except OSError:
+                pass
     result = subprocess.run(
         [sys.executable, "-c", _TK_PICK, prompt, kind],
         check=False,
