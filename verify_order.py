@@ -14,7 +14,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from capture_time import capture_epoch, sort_names
+from capture_time import capture_epoch, missing_time, sort_names
 from iphone_import import VIDEO_EXTS, _video_dirs
 
 
@@ -34,12 +34,10 @@ def describe(folder: Path) -> int:
         return 0
     ordered = sort_names(folder, names)
     print(f"\n{folder}（{len(ordered)} 个视频，从上到下就是页面的顺序）")
-    missing = 0
     for index, name in enumerate(ordered, start=1):
         epoch = capture_epoch(folder / name)
-        if epoch is None:
-            missing += 1
         print(f"  {index:>3}. {name:<28} {format_time(epoch)}")
+    missing = len(missing_time(folder, ordered))
     if missing:
         print(f"  ！有 {missing} 个读不到拍摄时间，它们排在最后，需要人工核对。")
     else:

@@ -152,14 +152,6 @@ def stamp_of(folder: Path, name: str) -> str:
     return datetime.fromtimestamp(epoch).strftime("%H%M%S")
 
 
-def time_sort_value(folder: Path, name: str) -> float | None:
-    """排序用的时间值：名字里有戳就用名字上的（不读文件），否则读文件。"""
-    stamp = name_stamp(name)
-    if len(stamp) == _A_STAMP_MIN_LEN:
-        return float(f"{stamp[:2]}{stamp[2:4]}{stamp[4:6]}")
-    return capture_epoch(Path(folder) / name)
-
-
 def order_key(folder: Path, name: str) -> tuple:
     """排序键：名字里带戳的在前（按戳），其次按读出来的拍摄时间，最后按名字。"""
     folder = Path(folder)
