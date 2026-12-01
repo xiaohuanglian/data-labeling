@@ -29,7 +29,7 @@
         <div>
           <p class="eyebrow">Rep Start &amp; End</p>
           <h2>选择视频文件夹，开始标注</h2>
-          <p class="hero-copy">可选受试者大文件夹（如 <code>P002</code>），会自动跳到还没标完的动作子文件夹。点<strong>「下一个视频」</strong>完成本组后，标完一个动作会进入下一个。CSV 仍写在各动作小文件夹里。</p>
+          <p class="hero-copy">可选受试者大文件夹（如 <code>P002</code>），会自动跳到还没标完的动作子文件夹。点<strong>「完成本组并继续」</strong>确认已标区间。CSV 和完成状态保存在各动作文件夹里。</p>
         </div>
         <button class="btn primary xl" id="btnStart">开始标注</button>
       </div>
@@ -61,6 +61,7 @@
             <div>
               <p class="eyebrow">Current Video</p>
               <h2 id="lblFilename">尚未加载</h2>
+              <p class="hint" id="checklistInfo"></p>
               <p class="hint" id="lblOutputDir"></p>
             </div>
             <button class="btn ghost" id="btnBackSetup">返回设置</button>
@@ -76,6 +77,7 @@
             <select id="videoPicker" disabled>
               <option value="">— 请选择 —</option>
             </select>
+            <button type="button" class="btn secondary" id="btnOtherCamera" hidden>切换机位</button>
           </div>
 
           <div class="video-panel" id="videoPanel" tabindex="0">
@@ -101,7 +103,7 @@
           <div class="controls">
             <button class="btn secondary" id="btnPrevVideo">上一个视频</button>
             <button class="btn primary lg" id="btnPlay">播放</button>
-            <button class="btn secondary" id="btnNextVideo">下一个视频</button>
+            <button class="btn secondary" id="btnNextVideo">完成本组并继续</button>
           </div>
 
           <div class="status-strip">
@@ -177,6 +179,6 @@
     const LABEL_CHOICES = {{ label_choices | tojson }};
     const STYLE_CHOICES = {{ style_choices | tojson }};
   </script>
-  <script src="static/app.js?v=40"></script>
+  <script src="static/app.js?v=checklist-40"></script>
 </body>
 </html>

@@ -1,25 +1,30 @@
 @echo off
+chcp 65001 >nul
+setlocal
+set "PYTHONUTF8=1"
 cd /d "%~dp0"
-set PORT=8780
 
-py -3 -c "import sys" >nul 2>&1
-if errorlevel 1 goto USE_PYTHON
-set "PY=py -3"
-goto INSTALL
-
-:USE_PYTHON
-set "PY=python"
+if exist ".venv\Scripts\python.exe" goto INSTALL
+py -3 -m venv .venv
+if not errorlevel 1 goto INSTALL
+python -m venv .venv
+if errorlevel 1 goto ERROR
 
 :INSTALL
-%PY% -m pip install -r requirements.txt
-if not errorlevel 1 goto RUN
-%PY% -m pip install --user -r requirements.txt
-if not errorlevel 1 goto RUN
-echo.
-echo ÒÀÀµÃ»×°ÉÏ£¬¹¤¾ß²»»á´ò¿ª¡£Çë¼ì²éÍøÂçºóÖØĞÂË«»÷±¾ÎÄ¼ş¡£
-pause
-exit /b 1
+if exist ".venv\.requirements.txt" (
+  fc /b requirements.txt ".venv\.requirements.txt" >nul 2>&1
+  if not errorlevel 1 goto RUN
+)
+".venv\Scripts\python.exe" -m pip install -r requirements.txt
+if errorlevel 1 goto ERROR
+copy /y requirements.txt ".venv\.requirements.txt" >nul
 
 :RUN
-%PY% app.py
-if errorlevel 1 pause
+".venv\Scripts\python.exe" app.py %*
+if errorlevel 1 goto ERROR
+exit /b 0
+
+:ERROR
+echo è¯·æ£€æŸ¥ Python 3 æ˜¯å¦å·²å®‰è£…ï¼Œä»¥åŠé¦–æ¬¡å®‰è£…ä¾èµ–æ—¶ç½‘ç»œæ˜¯å¦å¯ç”¨ã€‚
+pause
+exit /b 1

@@ -1,0 +1,290 @@
+const get = id => document.getElementById(id);
+const status = get("status");
+const form = get("batchForm");
+let token = "";
+let ready = 0;
+let revision = 0;
+let outputFolder = "";
+let overrides = {};
+let previewResult;
+let editingRow;
+
+const dateLabel = stamp => stamp ? new Date(stamp).toLocaleString() : "无拍摄时间";
+
+function chooseMatch(row) {
+  editingRow = row;
+  get("matchTitle").textContent = `Excel 第 ${row.excel_row} 行 · 实拍序 ${row.take}`;
+  const fields = get("matchFields");
+  fields.replaceChildren();
+  for (const cam of row.cameras) {
+    const label = document.createElement("label");
+    label.textContent = cam;
+    const select = document.createElement("select");
+    select.name = cam;
+    select.add(new Option("使用清单备注或自动匹配", ""));
+    select.add(new Option("本机位缺录，保留另一路", "missing"));
+    previewResult.inventory.forEach((files, index) => {
+      const phone = "AB"[index];
+      for (const file of files) {
+        select.add(new Option(`${phone} · ${file.name} · ${dateLabel(file.recorded_at)}`, `${phone}/${file.name}`));
+      }
+    });
+    const current = row.files.find(file => file.camera === cam);
+    select.value = overrides[row.excel_row]?.[cam] || (current ? `${current.source_phone}/${current.original}` : "");
+    label.append(select);
+    fields.append(label);
+  }
+  get("matchDialog").showModal();
+}
+
+get("matchCancel").onclick = () => get("matchDialog").close();
+get("matchForm").addEventListener("submit", event => {
+  event.preventDefault();
+  overrides[editingRow.excel_row] = Object.fromEntries([...new FormData(event.currentTarget)].filter(([, source]) => source));
+  get("matchDialog").close();
+  form.requestSubmit();
+});
+
+function renderPreviewRows() {
+  const body = get("previewRows");
+  body.replaceChildren();
+  for (const row of previewResult?.rows || []) {
+    if (row.skipped && !get("showSkipped").checked) continue;
+    const tr = document.createElement("tr");
+    const values = [
+      `${row.excel_row}／${row.plan}`, row.take || "—",
+      [`${row.label} · ${row.side || "未选侧"} · ${row.kind} · ${row.orientation}`,
+        [row.severity, row.condition].filter(Boolean).join(" · ")],
+      row.files.map(file => `${file.camera} · ${file.source_phone}/${file.original}
+${dateLabel(file.recorded_at)}`),
+      row.files.map(file => file.new), row.issue || row.skipped || row.warning || "待确认",
+    ];
+    for (const value of values) {
+      const cell = tr.insertCell();
+      cell.style.whiteSpace = "pre-line";
+      cell.textContent = Array.isArray(value) ? value.join("\n") : value;
+    }
+    if (row.issue || row.warning) tr.lastChild.className = "issue";
+    if (!row.skipped && row.take && row.cameras.length === 2) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn secondary";
+      button.textContent = "指定原片";
+      button.onclick = () => chooseMatch(row);
+      tr.lastChild.append(document.createElement("br"), button);
+    }
+    body.append(tr);
+  }
+}
+
+get("showSkipped").onchange = renderPreviewRows;
+
+async function post(path, body, json = false) {
+  const response = await fetch("../api/checklist/" + path, {
+    method: "POST",
+    headers: json ? {"Content-Type": "application/json"} : {},
+    body: json ? JSON.stringify(body) : body,
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || response.statusText);
+  return data;
+}
+
+for (const button of document.querySelectorAll("[data-browse]")) {
+  button.addEventListener("click", async () => {
+    try {
+      const result = await post("browse", {});
+      if (result.path) {
+        const input = get(button.dataset.browse);
+        input.value = result.path;
+        input.dispatchEvent(new Event("input", {bubbles: true}));
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  });
+}
+
+function updateApply() {
+  get("apply").disabled = !(token && ready && get("confirmed").checked);
+}
+
+form.addEventListener("input", event => {
+  if (["checklist", "folder_a", "folder_b"].includes(event.target.id)) overrides = {};
+  revision += 1;
+  token = "";
+  get("previewPanel").hidden = true;
+  get("outputActions").hidden = true;
+  updateApply();
+});
+get("confirmed").addEventListener("change", updateApply);
+get("destination").addEventListener("input", updateApply);
+
+form.addEventListener("submit", async event => {
+  event.preventDefault();
+  get("preview").disabled = true;
+  get("previewPanel").hidden = true;
+  status.textContent = "正在读取清单和视频拍摄时间…";
+  const submitted = revision;
+  try {
+    const data = new FormData(form);
+    data.set("overrides", JSON.stringify(overrides));
+    const result = await post("preview", data);
+    if (submitted !== revision) {
+      status.textContent = "输入已更新，请重新预览。";
+      return;
+    }
+    token = result.token;
+    previewResult = result;
+    ready = result.rows.filter(row => row.files.length).length;
+    const issues = result.rows.filter(row => row.issue).length;
+    const skipped = result.rows.filter(row => row.skipped).length;
+    get("confirmed").checked = false;
+    renderPreviewRows();
+    status.textContent = `被试 ${result.subject}。手机 A：${result.file_counts[0]} 条，手机 B：${result.file_counts[1]} 条。可命名 ${ready} 条，需核对 ${issues} 条，未采用 ${skipped} 条。` +
+      (result.order_match ? "" : ` 按已填实拍序应有 A ${result.expected_counts[0]} 条、B ${result.expected_counts[1]} 条。可检查漏录和废弃片，或逐行指定原片及缺录机位。`);
+    get("previewPanel").hidden = false;
+    updateApply();
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    get("preview").disabled = false;
+  }
+});
+
+get("apply").addEventListener("click", async () => {
+  if (!token || !get("confirmed").checked) return;
+  const issues = previewResult.rows.filter(row => row.issue).length;
+  if (issues && !confirm(`还有 ${issues} 条需要核对。只导出当前可命名的 ${ready} 条，并在清单核对 CSV 里保留问题记录？`)) return;
+  get("apply").disabled = true;
+  status.textContent = "正在生成命名副本。视频较多时可能需要几分钟…";
+  try {
+    const result = await post("apply", {token, destination: get("destination").value}, true);
+    status.textContent = `已生成命名副本和命名记录：${result.output}`;
+    outputFolder = result.output;
+    get("outputActions").hidden = false;
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    token = "";
+    updateApply();
+  }
+});
+
+get("startLabel").addEventListener("click", async () => {
+  if (!outputFolder) return;
+  try {
+    const response = await fetch("/nq-label/api/config", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({folder: outputFolder}),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "无法打开标注目录");
+    window.location.href = "/nq-label/?start=1";
+  } catch (error) {
+    status.textContent = error.message;
+  }
+});
+
+const usbDialog = get("usbDialog");
+if (usbDialog) {
+  let phone = "";
+  let videos = [];
+  let slot = "";
+  const checked = new Set();
+  const usbStatus = get("usbStatus");
+  const usbCopy = get("usbCopy");
+  const usbDate = get("usbDate");
+  const usbList = get("usbFiles");
+  const visible = () => videos.filter(video => !usbDate.value || video.date.startsWith(usbDate.value));
+  const updateSelection = () => {
+    usbCopy.disabled = checked.size === 0;
+    usbCopy.textContent = `导入已勾选的 ${checked.size} 条视频`;
+  };
+  const showFiles = () => {
+    usbList.replaceChildren();
+    for (const video of visible()) {
+      const caption = document.createElement("label");
+      const control = document.createElement("input");
+      control.type = "checkbox";
+      control.checked = checked.has(video.id);
+      control.addEventListener("change", () => {
+        if (control.checked) checked.add(video.id);
+        else checked.delete(video.id);
+        updateSelection();
+      });
+      caption.append(control, ` ${video.name}  ${video.date || "日期未读取"}`);
+      usbList.append(caption);
+    }
+    updateSelection();
+  };
+  for (const button of document.querySelectorAll("[data-usb]")) {
+    button.addEventListener("click", () => {
+      slot = button.dataset.usb;
+      checked.clear();
+      get("usbTitle").textContent = "从 USB 导入手机 " + slot;
+      usbStatus.textContent = "";
+      get("usbSelection").hidden = true;
+      updateSelection();
+      usbDialog.showModal();
+    });
+  }
+  usbDate.addEventListener("change", showFiles);
+  get("usbSelectAll").addEventListener("click", () => {
+    visible().forEach(video => checked.add(video.id));
+    showFiles();
+  });
+  get("usbClose").addEventListener("click", () => usbDialog.close());
+  usbDialog.addEventListener("cancel", event => {
+    if (get("usbClose").disabled) event.preventDefault();
+  });
+  get("usbScan").addEventListener("click", async () => {
+    get("usbScan").disabled = true;
+    get("usbClose").disabled = true;
+    get("usbSelection").hidden = true;
+    checked.clear();
+    updateSelection();
+    usbStatus.textContent = "正在读取手机…";
+    try {
+      const response = await fetch("../api/checklist/usb");
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      phone = result.device;
+      videos = result.videos;
+      const dates = [...new Set(videos.map(video => video.date.slice(0, 10)).filter(Boolean))].sort().reverse();
+      usbDate.replaceChildren(new Option("全部日期", ""), ...dates.map(date => new Option(date, date)));
+      usbStatus.textContent = videos.length ? `${phone}，共 ${videos.length} 条。请勾选本次拍摄的原片。`
+        : "没有找到视频。如果视频只保存在拍摄 App 内，请先导出到相册。";
+      get("usbSelection").hidden = videos.length === 0;
+      showFiles();
+    } catch (error) {
+      usbStatus.textContent = error.message;
+    } finally {
+      get("usbScan").disabled = false;
+      get("usbClose").disabled = false;
+    }
+  });
+  usbCopy.addEventListener("click", async () => {
+    get("usbScan").disabled = true;
+    get("usbClose").disabled = true;
+    get("usbSelection").hidden = true;
+    usbCopy.disabled = true;
+    usbStatus.textContent = "正在复制原片。请保持连接和解锁，完成前请勿拔线。";
+    try {
+      const imported = await post("usb", {device: phone, ids: [...checked], slot}, true);
+      const target = get("folder_" + slot.toLowerCase());
+      target.value = imported.folder;
+      target.dispatchEvent(new Event("input", {bubbles: true}));
+      status.textContent = `手机 ${slot} 已导入 ${imported.count} 条。` +
+        (slot === "A" ? "可以拔下这台，接手机 B。" : "请选择机位并预览匹配。");
+      usbDialog.close();
+    } catch (error) {
+      usbStatus.textContent = error.message;
+      get("usbSelection").hidden = false;
+    } finally {
+      get("usbScan").disabled = false;
+      get("usbClose").disabled = false;
+      updateSelection();
+    }
+  });
+}

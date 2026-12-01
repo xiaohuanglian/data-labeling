@@ -1,0 +1,351 @@
+"""Read the field checklist and prepare a non-destructive naming batch."""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import posixpath
+import re
+import shutil
+import tempfile
+import zipfile
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from capture_time import capture_epoch
+from compat_video import export_playable
+from nq_name.schema import normalize_subject, parse_stem
+
+NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+MISSING_SOURCE = "missing"
+FORM_HEADERS = {"计划序", "组别 / 机位", "动作范式", "视频命名", "实拍侧", "实拍序"}
+VIDEO_EXTENSIONS = {".mov", ".mp4", ".m4v", ".avi", ".mkv", ".webm"}
+CAMERA_PAIRS = {"C0": "C180", "C180": "C0", "C90": "C270", "C270": "C90"}
+CAMERA_CODE = re.compile(r"C(?:270|180|90|0)\b")
+
+
+BATCH_MANIFEST = "标注批次.json"
+
+
+def sheet_rows(data: bytes, sheet_name="现场清单") -> dict[int, dict[str, str]]:
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as book:
+            workbook = ET.fromstring(book.read("xl/workbook.xml"))
+            sheet = next((s for s in workbook.iter(NS + "sheet") if s.get("name") == sheet_name), None)
+            if sheet is None:
+                raise ValueError(f"工作簿缺少「{sheet_name}」工作表")
+            rels = ET.fromstring(book.read("xl/_rels/workbook.xml.rels"))
+            target = next(r.get("Target") for r in rels if r.get("Id") == sheet.get(REL + "id"))
+            target = target.lstrip("/") if target.startswith("/") else posixpath.normpath("xl/" + target)
+            document = ET.fromstring(book.read(target))
+            shared = []
+            if "xl/sharedStrings.xml" in book.namelist():
+                shared = ["".join(t.text or "" for t in s.iter(NS + "t"))
+                          for s in ET.fromstring(book.read("xl/sharedStrings.xml"))]
+    except (zipfile.BadZipFile, ET.ParseError, KeyError, StopIteration, TypeError) as exc:
+        raise ValueError("无法读取 Excel，请使用现场清单的 .xlsx 文件") from exc
+
+    rows = {}
+    for row in document.iter(NS + "row"):
+        cells = {}
+        for c in row.findall(NS + "c"):
+            key = c.attrib["r"].rstrip("0123456789")
+            raw = c.findtext(NS + "v") or ""
+            if c.get("t") == "s":
+                raw = shared[int(raw)]
+            elif c.get("t") == "inlineStr":
+                raw = "".join(t.text or "" for t in c.iter(NS + "t"))
+            cells[key] = raw.strip()
+        rows[int(row.attrib["r"])] = cells
+    return rows
+
+
+def read_checklist(data):
+    grid = sheet_rows(data)
+    subject = normalize_subject(grid.get(3, {}).get("B", ""))
+    if not re.fullmatch(r"P\d+", subject):
+        raise ValueError("请在现场清单 B3 填写被试编号，例如 P005")
+    header = next(((i, {v: k for k, v in row.items()}) for i, row in grid.items()
+                   if FORM_HEADERS <= set(row.values())), None)
+    if header is None:
+        raise ValueError("找不到现场清单表头")
+    row_number, fields = header
+    rows = [{"excel_row": i, **{name: values.get(col, "") for name, col in fields.items()}}
+            for i, values in grid.items() if i > row_number and values.get(fields["计划序"])]
+    return subject, rows
+
+
+def read_label_catalog(data):
+    try:
+        grid = sheet_rows(data, "动作与标签")
+    except ValueError as exc:
+        if str(exc) == "工作簿缺少「动作与标签」工作表":
+            return {}
+        raise
+    header = next((i for i, row in grid.items() if {"动作代码", "标签", "等级"} <= set(row.values())), None)
+    if header is None:
+        raise ValueError("找不到「动作与标签」表头")
+    columns = {name: col for col, name in grid[header].items()}
+    catalog = {}
+    for i, row in grid.items():
+        if i <= header:
+            continue
+        key = (row.get(columns["动作代码"], ""), row.get(columns["标签"], ""))
+        if all(key):
+            if key in catalog:
+                raise ValueError(f"「动作与标签」第 {i} 行与其他行的动作码、标签重复")
+            catalog[key] = row.get(columns["等级"], "")
+    return catalog
+
+
+def video_files(folder: Path):
+    if not folder.is_dir():
+        raise ValueError(f"视频目录不存在：{folder}")
+    files = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS
+             and not p.name.startswith(".")]
+    timestamped = [(p, capture_epoch(p)) for p in files]
+    return sorted(timestamped, key=lambda item: (item[1] is None, item[1] or 0, item[0].name.casefold()))
+
+
+def take_number(value: str) -> int:
+    if re.fullmatch(r"[0-9]{1,4}", value):
+        return int(value)
+    return 0
+
+
+def unused_takes(text: str) -> dict[int, str]:
+    """Map discarded recording numbers to the phone(s) that did not record."""
+    text = re.sub(r"\s*缺\s*", "缺", text.strip().upper())
+    records = {}
+    for token in filter(None, re.split(r"[,，、;；\s]+", text)):
+        match = re.fullmatch(r"([0-9]{1,4})(?:缺(AB|BA|A|B))?", token)
+        if not match or not take_number(match[1]):
+            raise ValueError(f"不采用的实拍序格式有误：{token}。可写 045、046缺B、047。")
+        take, missing = take_number(match[1]), "".join(sorted(match[2] or ""))
+        if take in records and records[take] != missing:
+            raise ValueError(f"实拍序 {take:03d} 的缺录手机记录不一致")
+        records[take] = missing
+    return records
+
+
+def rename_preview(data, folder_a, folder_b, front_a, side_a, *, prepare_playback=True, unused="", overrides=None):
+    if front_a not in {"C0", "C180"} or side_a not in {"C90", "C270"}:
+        raise ValueError("请确认手机 A 在两种机位组的位置")
+    if not folder_a or not folder_b:
+        raise ValueError("请填写两台手机的原片目录")
+    a, b = Path(folder_a).expanduser().resolve(), Path(folder_b).expanduser().resolve()
+    if a == b:
+        raise ValueError("两台手机需使用两个不同目录")
+    subject, rows = read_checklist(data)
+    catalog = read_label_catalog(data)
+    overrides = overrides or {}
+    streams = [video_files(a), video_files(b)]
+    timestamps = dict(item for stream in streams for item in stream)
+    by_name = [{p.name.casefold(): p for p, _ in stream} for stream in streams]
+    discarded = unused_takes(unused)
+    counts = Counter(filter(None, (take_number(row["实拍序"]) for row in rows)))
+    last = max(max(counts, default=0), max(discarded, default=0))
+    adopted_missing = {}
+    for row in rows:
+        take = take_number(row["实拍序"])
+        anchors = overrides.get(str(row["excel_row"]), {})
+        values = list(anchors.values())
+        if (take and counts[take] == 1 and set(anchors) == set(CAMERA_CODE.findall(row["组别 / 机位"]))
+                and len(values) == 2 and values.count(MISSING_SOURCE) == 1):
+            locator = next(value for value in values if value != MISSING_SOURCE)
+            phone, _, filename = locator.partition("/")
+            if phone in {"A", "B"} and filename.casefold() in by_name["AB".index(phone)]:
+                adopted_missing[take] = "B" if phone == "A" else "A"
+    missing_by_take = {**adopted_missing, **discarded}
+    timelines = [[take for take in range(1, last + 1) if device not in missing_by_take.get(take, "")]
+                 for device in "AB"]
+    lengths_match = all(len(timeline) == len(stream) for timeline, stream in zip(timelines, streams))
+    by_take = [dict(zip(timeline, stream)) for timeline, stream in zip(timelines, streams)]
+    shared_takes = by_take[0].keys() & by_take[1].keys()
+    differences = [by_take[0][take][1] - by_take[1][take][1] for take in shared_takes
+                   if by_take[0][take][1] is not None and by_take[1][take][1] is not None]
+    # Allow ordinary phone-clock differences while rejecting folders from separate sessions.
+    timed_pair = (
+        bool(differences) and len(differences) == len(shared_takes)
+        and max(differences) - min(differences) <= 2 and max(map(abs, differences)) <= 300
+    )
+    positional = lengths_match and timed_pair and all(
+        all(timestamp is not None for _, timestamp in stream)
+        and len({timestamp for _, timestamp in stream}) == len(stream) for stream in streams)
+    result = []
+    sides_by_action = defaultdict(set)
+    for row in rows:
+        if row["实拍序"] and row["实拍侧"] in {"L", "R"} and row.get("状态", "已核对") == "已核对":
+            sides_by_action[row["视频命名"].split("_")[0]].add(row["实拍侧"])
+    for row in rows:
+        take = take_number(row["实拍序"])
+        names = row.get("原片定位") or row.get("备注", "")
+        action = re.match(r"(A\d{2})\s+([^\r\n]+)", row["动作范式"])
+        key = re.fullmatch(r"(A\d{2})_(E\d{2})", row["视频命名"])
+        cams = set(CAMERA_CODE.findall(row["组别 / 机位"]))
+        cam_a = front_a if cams == {"C0", "C180"} else side_a if cams == {"C90", "C270"} else None
+        side = row["实拍侧"]
+        condition = row.get("本条拍什么", "")
+        natural_event = "仅记录自然发生" in condition
+        entry = {
+            "excel_row": row["excel_row"], "plan": row["计划序"], "take": take,
+            "action": row["动作范式"], "label": row["视频命名"], "condition": condition,
+            "kind": row.get("动静态", ""), "orientation": row.get("横竖屏", ""),
+            "severity": catalog.get(key.groups(), "") if key else "", "side": side,
+            "primary_camera": "C0" if "C0" in cams else "C90",
+            "natural_event": natural_event, "notes": row.get("备注", ""),
+            "cameras": sorted(cams), "files": [], "issue": "", "skipped": "", "warning": "",
+        }
+        result.append(entry)
+        if row.get("状态", "已核对") != "已核对" or not row["实拍序"]:
+            entry["skipped"] = ("尚未核对" if row.get("状态", "已核对") != "已核对"
+                                else "仅记录自然发生，未填写实拍序" if natural_event else "未填写实拍序")
+            continue
+        if not take or counts[take] != 1:
+            entry["issue"] = "实拍序缺失或一条原片有多个条件"
+        elif take in discarded:
+            entry["issue"] = "这个实拍序同时被采用和标为不采用"
+        elif not action or not key or action[1] != key[1] or cam_a is None or side not in {"无", "L", "R"}:
+            entry["issue"] = "动作码、标签、侧别或机位有误"
+        elif ("不分左右" in row["动作范式"]) != (side == "无"):
+            entry["issue"] = "实拍侧与动作范式不符"
+        elif catalog and key.groups() not in catalog:
+            entry["issue"] = "动作码与标签未列在「动作与标签」"
+        elif len(sides_by_action[action[1]]) > 1:
+            # 现场同一范式的各条件偶尔确实会换边（A18 的 E00 用右腿、E01/E02 用左腿）：
+            # 照清单记下的侧别出名字，只提醒复核，不再拦下这一行。
+            entry["warning"] = "同一动作各条件的实拍侧不一致，请核对清单"
+        if entry["issue"]:
+            continue
+        anchors = dict((cam.upper(), filename.strip()) for cam, filename in re.findall(
+            r"(C(?:270|180|90|0))\s*[=:：]\s*([^,，;；\r\n、]+)", names, re.I))
+        anchors.update(overrides.get(str(entry["excel_row"]), {}))
+        entry["anchors"] = anchors
+        cams_by_phone = (cam_a, CAMERA_PAIRS[cam_a])
+        exact_pair = all(cam in anchors for cam in cams_by_phone)
+        missing = [cam for cam in cams_by_phone if anchors.get(cam) == MISSING_SOURCE]
+        if missing and (not exact_pair or len(missing) != 1):
+            entry["issue"] = "保留单路时，请同时指定另一路的原片"
+            continue
+        sources = []
+        for device, cam in enumerate(cams_by_phone):
+            locator = anchors.get(cam, "")
+            if locator == MISSING_SOURCE:
+                continue
+            explicit_device, slash, basename = locator.partition("/")
+            if slash and explicit_device.upper() in {"A", "B"}:
+                exact = by_name["AB".index(explicit_device.upper())].get(basename.casefold())
+            elif exact_pair:
+                found = [d[locator.casefold()] for d in by_name if locator.casefold() in d]
+                exact = found[0] if len(found) == 1 else by_name[device].get(locator.casefold())
+            else:
+                exact = by_name[device].get(locator.casefold())
+            candidate = by_take[device][take][0] if positional and take in by_take[device] else None
+            if cam in anchors and not exact:
+                entry["issue"] = f"{cam} 的指定原文件不存在"
+                break
+            if not exact_pair and exact and candidate and exact != candidate:
+                entry["issue"] = f"{cam} 的原片定位与顺序匹配不一致"
+                break
+            source = exact or candidate
+            if source is None:
+                entry["issue"] = "双机对应不明确，请核对不采用序号、漏录手机或备注里的原文件名"
+                break
+            if parse_stem(source.stem):
+                entry["issue"] = "源文件已是标注命名，请核对原片目录"
+                break
+            sources.append((source, cam))
+        if len(sources) == 2 and sources[0][0].parent == sources[1][0].parent:
+            entry["issue"] = "两路定位到了同一台手机"
+        if entry["issue"]:
+            continue
+        if missing:
+            entry["warning"] = "；".join(filter(None, (
+                entry["warning"], f"{missing[0]} 缺录，仅保留 {sources[0][1]}")))
+            entry["primary_camera"] = sources[0][1]
+        action_folder = action[1] + "-" + re.sub(r'[\\/:*?"<>|]', "_", action[2])
+        parts = [subject, action[1], *([side] if side != "无" else []), key[2], "V01"]
+        for source, cam in sources:
+            suffix = ".mp4" if prepare_playback else source.suffix.lower()
+            new_name = "_".join([*parts, cam]) + suffix
+            stamp = source.stat()
+            entry["files"].append({
+                "camera": cam, "original": source.name, "new": new_name,
+                "source_phone": "A" if source.parent == a else "B",
+                "recorded_at": recorded_at(timestamps[source]),
+                "src": str(source), "folder": action_folder,
+                "size": stamp.st_size, "mtime": stamp.st_mtime_ns,
+            })
+    files = [f for row in result for f in row["files"]]
+    repeats = Counter(f["src"] for f in files)
+    names = Counter(f["new"].casefold() for f in files)
+    for row in result:
+        if any(repeats[f["src"]] > 1 or names[f["new"].casefold()] > 1 for f in row["files"]):
+            row["files"] = []
+            row["issue"] = "原片重复使用或目标文件名重复"
+    return {"subject": subject, "rows": result, "order_match": positional,
+            "inventory": [[{"name": path.name, "recorded_at": recorded_at(stamp)}
+                           for path, stamp in stream] for stream in streams],
+            "discarded": discarded,
+            "file_counts": [len(stream) for stream in streams], "last_take": last,
+            "expected_counts": [len(timeline) for timeline in timelines],
+            "prepare_playback": prepare_playback}
+
+
+def recorded_at(stamp):
+    return datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="milliseconds") if stamp is not None else ""
+
+
+def export_batch(plan, destination: str) -> Path:
+    root = Path(destination).expanduser().resolve()
+    if not destination or not root.is_dir():
+        raise ValueError("请选择已存在的输出目录")
+    files = [record for row in plan["rows"] for record in row["files"]]
+    if not files:
+        raise ValueError("没有可以批量命名的原片")
+    for record in files:
+        src = Path(record["src"])
+        stat = src.stat()
+        if (stat.st_size, stat.st_mtime_ns) != (record["size"], record["mtime"]):
+            raise ValueError(f"原片已变化，请重新预览：{src.name}")
+    output = Path(tempfile.mkdtemp(prefix=plan["subject"] + "-命名-", dir=root))
+    try:
+        metadata = {}
+        with (output / "命名记录.csv").open("w", encoding="utf-8-sig", newline="") as log:
+            writer = csv.writer(log)
+            writer.writerow(["实拍序", "机位", "原片路径", "命名文件", "计划序", "Excel行", "来源手机", "拍摄时间（UTC）"])
+            for row in plan["rows"]:
+                for record in row["files"]:
+                    target = output / record["folder"] / record["new"]
+                    target.parent.mkdir(exist_ok=True)
+                    if plan.get("prepare_playback"):
+                        try:
+                            export_playable(Path(record["src"]), target)
+                        except (OSError, RuntimeError) as exc:
+                            raise RuntimeError(f"实拍序 {row['take']:03d} 的 {record['original']} 无法生成播放副本：{exc}") from exc
+                    else:
+                        shutil.copy2(record["src"], target)
+                    writer.writerow([row["take"], record["camera"], record["src"], target.relative_to(output),
+                                     row["plan"], row["excel_row"], record["source_phone"], record["recorded_at"]])
+                    metadata[target.stem.rsplit("_", 1)[0].casefold()] = {
+                        name: row[name] for name in ("excel_row", "plan", "take", "action", "label", "condition",
+                                                     "kind", "orientation", "severity", "side", "primary_camera",
+                                                     "natural_event", "cameras", "warning")
+                    }
+        (output / BATCH_MANIFEST).write_text(json.dumps({"version": 1, "takes": metadata}, ensure_ascii=False, indent=2),
+                                            encoding="utf-8")
+        with (output / "清单核对.csv").open("w", encoding="utf-8-sig", newline="") as log:
+            writer = csv.writer(log)
+            writer.writerow(["Excel行", "计划序", "实拍序", "动作标签", "实拍侧", "结果", "备注"])
+            for row in plan["rows"]:
+                writer.writerow([row["excel_row"], row["plan"], row["take"] or "", row["label"], row["side"],
+                                 row["issue"] or row["skipped"] or row["warning"] or "已命名", row["notes"]])
+            for take, missing in sorted(plan["discarded"].items()):
+                writer.writerow(["", "", take, "", "", "不采用", f"缺{missing}" if missing else ""])
+    except Exception:
+        shutil.rmtree(output)
+        raise
+    return output

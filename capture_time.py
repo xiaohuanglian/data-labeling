@@ -5,13 +5,13 @@ Windows 从 iPhone 拷视频时会把文件名打乱（SVMU7668.MOV 这种随机
 名字里的先后信息就没了。拍摄时间写在文件内部，复制和改名都不会动它，
 所以排序以它为准；只有连拍摄时间都读不到时，才退回按文件名排。
 
-读法是直接解析 MP4/MOV 的 moov/mvhd 头（几毫秒一个），比每次开一个
-ffmpeg 进程快得多；文件不规整、mvhd 里没有有效时间时，再退回
-iphone_import.read_tags 用 ffmpeg 读。
+优先直接读 Apple 的拍摄时间元数据，其次读取 moov/mvhd 头。
+内置解析读不到时间时，再通过 ffmpeg 读取容器元数据。
 """
 
 from __future__ import annotations
 
+import re
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,6 +20,7 @@ from pathlib import Path
 _QT_EPOCH = datetime(1904, 1, 1, tzinfo=timezone.utc)
 # 名字里带 A001_08131800_C005 这种戳的，直接用名字里的时间，不去读文件。
 _A_STAMP_MIN_LEN = 8
+_APPLE_DATE = b"com.apple.quicktime.creationdate"
 
 _cache: dict[tuple, float | None] = {}
 _CACHE_LIMIT = 20000
@@ -81,7 +82,44 @@ def _local_from_seconds(seconds: int) -> float | None:
     return moment.timestamp()
 
 
-def _read_mvhd(path: Path) -> float | None:
+def parse_creation_date(text: str) -> datetime:
+    value = text.strip()
+    if re.search(r"[+-]\d{4}$", value):
+        value = f"{value[:-2]}:{value[-2:]}"
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    parsed = datetime.fromisoformat(value)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _apple_creation_epoch(fp, meta_start: int, meta_end: int) -> float | None:
+    # ISO meta has four version/flag bytes; some QuickTime meta boxes have none.
+    for start in (meta_start + 4, meta_start):
+        keys = _find_box(fp, b"keys", start, meta_end)
+        values = _find_box(fp, b"ilst", start, meta_end)
+        if not keys or not values:
+            continue
+        for index, (kind, key_start, key_end) in enumerate(_iter_boxes(fp, keys[0] + 8, keys[1]), 1):
+            if kind != b"mdta" or key_end - key_start != len(_APPLE_DATE):
+                continue
+            fp.seek(key_start)
+            if fp.read(len(_APPLE_DATE)) != _APPLE_DATE:
+                continue
+            entry = _find_box(fp, index.to_bytes(4, "big"), *values)
+            data = _find_box(fp, b"data", *entry) if entry else None
+            if data and 8 < data[1] - data[0] <= 256:
+                fp.seek(data[0] + 8)
+                try:
+                    raw = fp.read(data[1] - data[0] - 8).decode("utf-8").rstrip("\x00")
+                    parsed = parse_creation_date(raw)
+                except (ValueError, UnicodeError):
+                    continue
+                if 2000 <= parsed.year <= 2100:
+                    return parsed.timestamp()
+    return None
+
+
+def _read_movie_time(path: Path) -> float | None:
     try:
         size = path.stat().st_size
         if size < 32:
@@ -90,6 +128,13 @@ def _read_mvhd(path: Path) -> float | None:
             moov = _find_box(fp, b"moov", 0, size)
             if not moov:
                 return None
+            user_data = _find_box(fp, b"udta", *moov)
+            for container in (moov, user_data):
+                if container:
+                    meta = _find_box(fp, b"meta", *container)
+                    recorded = _apple_creation_epoch(fp, *meta) if meta else None
+                    if recorded is not None:
+                        return recorded
             mvhd = _find_box(fp, b"mvhd", *moov)
             if not mvhd:
                 return None
@@ -123,7 +168,7 @@ def capture_epoch(path: Path) -> float | None:
     with _lock:
         if key in _cache:
             return _cache[key]
-    value = _read_mvhd(path)
+    value = _read_movie_time(path)
     if value is None:
         value = _read_with_ffmpeg(path)
     with _lock:
@@ -138,7 +183,10 @@ def name_stamp(name: str) -> str:
     from iphone_import import RAW_STAMP_RE
 
     match = RAW_STAMP_RE.match(Path(name).name)
-    return match.group(1) if match else ""
+    if not match:
+        return ""
+    stamp = match.group(1)
+    return stamp if int(stamp[:2]) < 24 and int(stamp[2:4]) < 60 and int(stamp[4:6]) < 60 else ""
 
 
 def stamp_of(folder: Path, name: str) -> str:
@@ -157,7 +205,7 @@ def order_key(folder: Path, name: str) -> tuple:
     folder = Path(folder)
     stamp = name_stamp(name)
     if len(stamp) == _A_STAMP_MIN_LEN:
-        return (0, float(f"{stamp[:2]}{stamp[2:4]}{stamp[4:6]}"), name.casefold())
+        return (0, int(stamp) / 100, name.casefold())
     epoch = capture_epoch(folder / name)
     if epoch is not None:
         return (1, epoch, name.casefold())

@@ -20,6 +20,7 @@ const state = {
   endSec: null,
   endFrame: null,
   marking: false,
+  navigating: false,
   root: "",
   folder: "",
   folderName: "",
@@ -56,7 +57,11 @@ async function api(path, opts = {}) {
     ...opts,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  if (!res.ok) {
+    const error = new Error(data.error || res.statusText);
+    error.details = data;
+    throw error;
+  }
   return data;
 }
 
@@ -140,14 +145,23 @@ function updateRepProgress() {
   const n = state.segments.length;
   const hint = $("repProgressHint");
   const name = currentFilename();
-  if (hint) hint.textContent = `${takeLabel(name) || "本视频"}已标 ${n} 个 rep`;
+  const row = state.annotatedMap[name]?.checklist;
+  if (hint) {
+    if (row?.natural_event) hint.textContent = `自然发生事件 · 已标 ${n} 段`;
+    else if (row?.kind === "动态") hint.textContent = `动态 · 已标 ${n}/3 次`;
+    else if (row?.kind === "静态") {
+      const seg = state.segments[0];
+      const duration = seg ? Number(seg.end_sec) - Number(seg.start_sec) : null;
+      hint.textContent = `静态 · 已标 ${n}/1 段 · ${duration == null ? "目标 5–6 秒" : `首段 ${duration.toFixed(2)} 秒（目标 5–6 秒）`}`;
+    } else hint.textContent = `${takeLabel(name) || "本视频"}已标 ${n} 个 rep`;
+  }
   const badge = $("segmentCount");
   if (badge) badge.textContent = String(n);
 }
 
 function currentVideoTime() {
   const v = $("video");
-  if (!v.src || !Number.isFinite(v.currentTime)) return null;
+  if (v.readyState < 1 || !Number.isFinite(v.currentTime)) return null;
   return v.currentTime;
 }
 
@@ -182,7 +196,7 @@ async function saveRep() {
     setStatus("请先标记开始 [ 和结束 ]", false);
     return false;
   }
-  if (state.marking) return false;
+  if (state.marking || state.navigating) return false;
   const name = currentFilename();
   if (!name) return false;
 
@@ -201,8 +215,9 @@ async function saveRep() {
     $("lblOutputDir").textContent = res.output_dir ? `输出: ${res.output_dir}` : "";
     clearMarkers();
     await refreshCaptures();
+    await refreshVideosStatus();
     setStatus(
-      `已写入 Rep #${res.action_seq} · 开始帧 ${res.start_frame} → 结束帧 ${res.end_frame}。可继续标下一段，点「下一个视频」才算这组完成`,
+      `已写入 Rep #${res.action_seq} · 开始帧 ${res.start_frame} → 结束帧 ${res.end_frame}。可继续标下一段，点「完成本组并继续」确认`,
     );
     return true;
   } catch (e) {
@@ -215,11 +230,11 @@ async function saveRep() {
 }
 
 function takeLabel(filename) {
-  const parts = (filename || "").replace(/\.[^.]+$/, "").split("_");
-  if (parts.length < 5) return filename || "";
-  const side = parts[2] === "R" ? "右侧" : "左侧";
-  const err = (parts[3] || "").toUpperCase() === "E00" ? "正确" : "错误";
-  return `${side}${err}`;
+  const row = state.annotatedMap[filename]?.checklist;
+  if (row) return [row.label, row.side, row.condition].filter(Boolean).join(" · ");
+  const match = filename.match(/_(?:([LR])_)?(E[0-9]{2})/i);
+  if (!match) return filename;
+  return [match[1] === "R" ? "右侧" : match[1] === "L" ? "左侧" : "", match[2]].filter(Boolean).join(" · ");
 }
 
 function folderLabeledTakeCount() {
@@ -227,7 +242,7 @@ function folderLabeledTakeCount() {
   if (folder) return folder.done_take_count || 0;
   const keys = new Set();
   for (const name of state.videos || []) {
-    if (isVideoAnnotated(name)) keys.add(name.split("_").slice(0, 5).join("_").toLowerCase());
+    if (isVideoAnnotated(name)) keys.add(state.annotatedMap[name]?.take_key || name);
   }
   return keys.size;
 }
@@ -354,23 +369,56 @@ function isVideoAnnotated(filename) {
   return !!state.annotatedMap[filename]?.annotated;
 }
 
-function setVideoAnnotatedStatus(filename, segmentCount, annotated) {
-  if (!filename) return;
-  const prev = state.annotatedMap[filename] || {};
-  const count = Math.max(0, Number(segmentCount) || 0);
-  state.annotatedMap[filename] = {
-    annotated: annotated == null ? !!prev.annotated : !!annotated,
-    segment_count: count,
-  };
+function groupIndexes() {
+  const groups = new Map();
+  for (const [index, name] of state.videos.entries()) {
+    const item = state.annotatedMap[name];
+    const key = item?.take_key || name;
+    const group = groups.get(key) || { first: index, index, item };
+    const count = item?.segment_count || 0;
+    const oldCount = group.item?.segment_count || 0;
+    if (count > oldCount || (count === oldCount && item?.checklist && item.camera === item.checklist.primary_camera)) {
+      group.index = index;
+      group.item = item;
+    }
+    groups.set(key, group);
+  }
+  return groups;
 }
 
 function findUnannotatedIndex(fromIndex, direction) {
-  let i = fromIndex + direction;
-  while (i >= 0 && i < state.videos.length) {
-    if (!isVideoAnnotated(state.videos[i])) return i;
-    i += direction;
+  const groups = groupIndexes();
+  const name = state.videos[fromIndex];
+  const first = groups.get(state.annotatedMap[name]?.take_key || name)?.first ?? fromIndex;
+  const items = [...groups.values()].filter(group => !group.item?.annotated);
+  if (direction < 0) items.reverse();
+  return items.find(group => (group.first - first) * direction > 0)?.index ?? -1;
+}
+
+function renderChecklistInfo() {
+  const item = state.annotatedMap[currentFilename()];
+  const row = item?.checklist;
+  const checklist = $("checklistInfo");
+  const clip = $("video");
+  const actual = clip.readyState >= 1 && clip.videoWidth !== clip.videoHeight
+    ? (clip.videoWidth > clip.videoHeight ? "横屏" : "竖屏") : "";
+  checklist.textContent = row ? [
+    `计划 ${row.plan}／实拍 ${row.take}`, row.action.split("\n")[0], takeLabel(currentFilename()),
+    row.severity, row.kind, row.orientation, row.warning,
+    actual && actual !== row.orientation ? `画面实际为${actual}，请核对` : "",
+    item.camera === row.primary_camera ? `${item.camera} 主机位` : `当前机位 ${item.camera}`,
+    item.completed_camera ? `已确认机位 ${state.annotatedMap[item.completed_camera]?.camera || item.completed_camera}` : "",
+    item.completion_reason ? `例外原因：${item.completion_reason}` : "",
+  ].filter(Boolean).join(" · ") : "";
+  const other = state.videos.findIndex(name => name !== currentFilename()
+    && item?.take_key && state.annotatedMap[name]?.take_key === item.take_key);
+  const button = $("btnOtherCamera");
+  button.hidden = other < 0;
+  if (other >= 0) {
+    const peer = state.annotatedMap[state.videos[other]];
+    button.textContent = `切到 ${peer.camera || "另一机位"}（已标 ${peer.segment_count} 段）`;
+    button.onclick = () => !state.marking && !state.navigating && loadVideoAt(other).catch(error => setStatus(error.message, false));
   }
-  return -1;
 }
 
 function updateNavButtons() {
@@ -382,7 +430,7 @@ function updateNavButtons() {
     nextBtn.disabled = true;
     return;
   }
-  const later = findUnannotatedIndex(state.index, 1);
+  const later = findUnannotatedIndex(-1, 1);
   const currentDone = isVideoAnnotated(currentFilename());
   prevBtn.disabled = findUnannotatedIndex(state.index, -1) < 0 && !neighborActionFolder(-1);
   nextBtn.disabled = later < 0 && currentDone && !neighborActionFolder(1);
@@ -393,10 +441,7 @@ async function refreshVideosStatus() {
     const res = await api("api/videos/status");
     const map = {};
     for (const item of res.videos || []) {
-      map[item.filename] = {
-        annotated: !!item.annotated,
-        segment_count: item.segment_count || 0,
-      };
+      map[item.filename] = item;
     }
     state.annotatedMap = map;
     if (res.action_folders) {
@@ -410,6 +455,7 @@ async function refreshVideosStatus() {
     state.annotatedMap = {};
   }
   renderVideoPicker();
+  renderChecklistInfo();
   updateNavButtons();
 }
 
@@ -418,6 +464,7 @@ async function refreshCaptures() {
   if (!name) return;
   try {
     const res = await api(`api/video/${encodeURIComponent(name)}/captures`);
+    if (name !== currentFilename()) return;
     state.captures = res.captures || [];
     state.segments = res.segments || [];
     $("lblOutputDir").textContent = res.output_dir ? `输出: ${res.output_dir}` : "";
@@ -453,8 +500,10 @@ function renderVideoPicker() {
     const opt = document.createElement("option");
     opt.value = String(i);
     const annotated = isVideoAnnotated(name);
-    const prefix = annotated ? "✓ 已标注 " : "";
-    opt.textContent = `${prefix}${i + 1}. ${name}`;
+    const item = state.annotatedMap[name];
+    const prefix = item?.completion_reason ? "✓ 组例外完成 " : annotated ? "✓ 组完成 " : "";
+    const marks = item?.segment_count ? `（本机位 ${item.segment_count} 段）` : "";
+    opt.textContent = `${prefix}${i + 1}. ${name}${marks}`;
     if (annotated) {
       opt.classList.add("annotated");
       opt.dataset.annotated = "1";
@@ -488,12 +537,14 @@ async function loadVideoAt(idx) {
   v.pause();
   v.src = `api/video/${encodeURIComponent(name)}`;
   v.load();
+  renderChecklistInfo();
 
   clearCaptureInfo();
   clearMarkers();
   $("infoVideo").textContent = name;
 
   const meta = await api(`api/video/${encodeURIComponent(name)}/meta`);
+  if (name !== currentFilename()) return;
   state.fps = meta.fps || 30;
   $("lblOutputDir").textContent = meta.output_dir ? `输出: ${meta.output_dir}` : "";
 
@@ -579,16 +630,8 @@ async function switchToActionFolder(path, preferLast = false) {
   const cfg = await post("api/switch-folder", { folder: path });
   applyLoadedConfig(cfg);
   await refreshVideosStatus();
-  if (preferLast) {
-    let last = -1;
-    for (let i = 0; i < state.videos.length; i += 1) {
-      if (!isVideoAnnotated(state.videos[i])) last = i;
-    }
-    await loadVideoAt(last >= 0 ? last : Math.max(0, state.videos.length - 1));
-    return;
-  }
-  const first = state.videos.findIndex((name) => !isVideoAnnotated(name));
-  await loadVideoAt(first >= 0 ? first : 0);
+  const index = preferLast ? findUnannotatedIndex(state.videos.length, -1) : findUnannotatedIndex(-1, 1);
+  await loadVideoAt(index >= 0 ? index : 0);
 }
 
 async function applyConfig() {
@@ -614,7 +657,7 @@ async function startAnnotating() {
   $("workspace").hidden = false;
   applyLoadedConfig(cfg);
   await refreshVideosStatus();
-  const first = state.videos.findIndex((n) => !isVideoAnnotated(n));
+  const first = findUnannotatedIndex(-1, 1);
   await loadVideoAt(first >= 0 ? first : 0);
   focusVideoPanel();
 }
@@ -637,30 +680,44 @@ async function goPrevVideo() {
 async function goNextVideo() {
   const name = currentFilename();
   if (!name) return;
-  const res = await post("api/complete-take", { filename: name });
-  if (res.action_folders) state.actionFolders = res.action_folders;
-  await refreshVideosStatus();
-  const synced = res.synced_count || 1;
-  if (res.next_folder) {
-    await switchToActionFolder(res.next_folder);
-    setStatus(`本组已完成 · 进入 ${res.next_folder_name}`);
-    return;
+  if (state.marking || state.navigating) return;
+  state.navigating = true;
+  try {
+    const complete = reason => post("api/complete-take", { filename: name, reason });
+    let result;
+    try {
+      result = await complete("");
+    } catch (error) {
+      if (!error.details?.can_override) throw error;
+      const reason = prompt(`${error.message}。如果要按例外完成，请填写原因。取消可继续标注。`);
+      if (!reason?.trim()) {
+        setStatus(error.message, false);
+        return;
+      }
+      result = await complete(reason.trim());
+    }
+    if (result.action_folders) state.actionFolders = result.action_folders;
+    await refreshVideosStatus();
+    const index = findUnannotatedIndex(state.index, 1);
+    const next = index >= 0 ? index : findUnannotatedIndex(-1, 1);
+    if (next >= 0) {
+      await loadVideoAt(next);
+      return;
+    }
+    const folder = result.next_folder || (state.actionFolders || []).find(item => !item.done)?.path;
+    if (folder) {
+      await switchToActionFolder(folder);
+      return;
+    }
+    setStatus("当前批次的镜头组已全部确认");
+    $("progressChip").textContent = "已完成";
+  } finally {
+    state.navigating = false;
   }
-  const idx = findUnannotatedIndex(state.index, 1);
-  if (idx >= 0) {
-    await loadVideoAt(idx);
-    setStatus(`本组已完成 · 已跳过同组 ${synced} 个机位`);
-    return;
-  }
-  renderVideoPicker();
-  renderActionPicker();
-  updateNavButtons();
-  setStatus("本组已完成 · 当前动作已全部标完");
-  $("progressChip").textContent = state.actionFolders.length ? `${state.folderName} · 已完成` : "未标注已处理完";
 }
 
 async function deleteSegment(actionSeq) {
-  if (!confirm(`确认删除 Rep #${actionSeq}？同步机位会一起删。`)) return;
+  if (!confirm(`确认删除 Rep #${actionSeq}？只影响当前机位。`)) return;
   try {
     const res = await post("api/delete-segment", {
       filename: currentFilename(),
@@ -773,6 +830,8 @@ function initVideoScale() {
 
 function bindEvents() {
   const v = $("video");
+  v.addEventListener("loadedmetadata", renderChecklistInfo);
+  v.addEventListener("error", () => setStatus("视频无法播放。请检查文件是否完整，或从批量命名入口生成兼容 MP4。", false));
 
   $("btnBrowseFolder").onclick = () => browseFolder().catch((e) => {
     const msg = String(e.message || "");
@@ -806,8 +865,8 @@ function bindEvents() {
 
   $("videoPicker")?.addEventListener("change", (e) => {
     const idx = parseInt(e.target.value, 10);
-    if (Number.isFinite(idx) && idx >= 0 && idx < state.videos.length && idx !== state.index) {
-      loadVideoAt(idx);
+    if (!state.marking && !state.navigating && Number.isFinite(idx) && idx >= 0 && idx < state.videos.length && idx !== state.index) {
+      loadVideoAt(idx).catch(error => setStatus(error.message, false));
     }
   });
 
@@ -841,6 +900,9 @@ async function init() {
   try {
     const cfg = await api("api/config");
     applyLoadedConfig(cfg);
+    if (cfg.folder && new URLSearchParams(window.location.search).get("start") === "1") {
+      await startAnnotating();
+    }
   } catch (_) {}
 }
 

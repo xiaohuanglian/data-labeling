@@ -10,8 +10,11 @@ HEVC 会重编码。
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
+import tempfile
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 VIDEO_EXTS = {".mov", ".mp4", ".m4v", ".avi", ".mkv", ".webm"}
@@ -50,10 +53,13 @@ def video_codec(path: Path) -> str:
     src, source_link = _ascii_source(path)
     try:
         result = subprocess.run(
-            [get_ffmpeg(), "-hide_banner", "-i", str(src)],
+            [get_ffmpeg(), "-hide_banner", "-i", src.name],
+            cwd=src.parent,
             check=False,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
         )
     finally:
@@ -123,14 +129,16 @@ def scan_folder(folder: str) -> list[dict]:
     return items
 
 
-def _run_ffmpeg(args: list[str]) -> None:
-    result = subprocess.run(args, check=False, capture_output=True, text=True)
+def _run_ffmpeg(args: list[str], cwd: Path) -> None:
+    result = subprocess.run(args, cwd=cwd, check=False, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace")
     if result.returncode != 0:
         err = (result.stderr or result.stdout or "ffmpeg 失败").strip()
         raise RuntimeError(err[-800:])
 
 
-def _remux(src: Path, dst: Path) -> None:
+def _remux(src: Path, dst: Path, timestamp_args: list[str], *, browser_audio=False) -> None:
+    codecs = ["-c:v", "copy", "-c:a", "aac", "-b:a", "160k"] if browser_audio else ["-c", "copy"]
     _run_ffmpeg(
         [
             get_ffmpeg(),
@@ -139,7 +147,7 @@ def _remux(src: Path, dst: Path) -> None:
             "-loglevel",
             "error",
             "-i",
-            str(src),
+            src.name,
             "-map",
             "0:v:0",
             "-map",
@@ -147,18 +155,19 @@ def _remux(src: Path, dst: Path) -> None:
             # 保留拍摄时间等原始元数据：排顺序要靠它，丢了就排不回来了。
             "-map_metadata",
             "0",
-            "-c",
-            "copy",
+            *timestamp_args,
+            *codecs,
             "-movflags",
-            "+faststart",
+            "+faststart+use_metadata_tags",
             "-f",
             "mp4",
-            str(dst),
-        ]
+            dst.name,
+        ],
+        src.parent,
     )
 
 
-def _transcode(src: Path, dst: Path) -> None:
+def _transcode(src: Path, dst: Path, timestamp_args: list[str]) -> None:
     # 默认会按拍摄方向把画面转正，Windows 播放器不用再认旋转标记。
     _run_ffmpeg(
         [
@@ -168,7 +177,7 @@ def _transcode(src: Path, dst: Path) -> None:
             "-loglevel",
             "error",
             "-i",
-            str(src),
+            src.name,
             "-map",
             "0:v:0",
             "-map",
@@ -176,6 +185,7 @@ def _transcode(src: Path, dst: Path) -> None:
             # 保留拍摄时间等原始元数据：排顺序要靠它，丢了就排不回来了。
             "-map_metadata",
             "0",
+            *timestamp_args,
             "-c:v",
             "libx264",
             "-preset",
@@ -193,11 +203,12 @@ def _transcode(src: Path, dst: Path) -> None:
             "-b:a",
             "160k",
             "-movflags",
-            "+faststart",
+            "+faststart+use_metadata_tags",
             "-f",
             "mp4",
-            str(dst),
-        ]
+            dst.name,
+        ],
+        src.parent,
     )
 
 
@@ -219,6 +230,8 @@ def _ascii_source(path: Path) -> tuple[Path, Path | None]:
 
 
 def convert_file(file_path: str) -> dict:
+    from capture_time import capture_epoch
+
     path = Path(file_path).expanduser().resolve()
     if not path.is_file():
         raise FileNotFoundError(f"找不到文件：{file_path}")
@@ -238,18 +251,23 @@ def convert_file(file_path: str) -> dict:
             raise FileExistsError(f"已有 {desired.name}，没有覆盖")
 
     tmp = _ascii_temp(path, ".mp4")
+    recorded = capture_epoch(path)
+    timestamp_args = []
+    if recorded is not None:
+        utc_time = datetime.fromtimestamp(recorded, tz=timezone.utc)
+        timestamp_args = ["-metadata", "creation_time=" + utc_time.isoformat()]
     src, source_link = _ascii_source(path)
     try:
         if action == "remux":
             try:
-                _remux(src, tmp)
+                _remux(src, tmp, timestamp_args)
             except RuntimeError:
                 action = "transcode"
                 if tmp.exists():
                     tmp.unlink()
-                _transcode(src, tmp)
+                _transcode(src, tmp, timestamp_args)
         else:
-            _transcode(src, tmp)
+            _transcode(src, tmp, timestamp_args)
         if not tmp.is_file() or tmp.stat().st_size < 1000:
             raise RuntimeError("转换结果是空的")
         archive = path.parent / "iphone原片"
@@ -277,3 +295,33 @@ def convert_file(file_path: str) -> dict:
         "archived": str(archived),
         "codec": codec,
     }
+
+
+def export_playable(source: Path, destination: Path) -> None:
+    """Write an H.264 MP4 for browser playback, leaving the source untouched."""
+    from capture_time import capture_epoch
+
+    codec = video_codec(source)
+    if codec in H264_CODECS and source.suffix.lower() == ".mp4":
+        shutil.copy2(source, destination)
+        return
+    timestamp = capture_epoch(source)
+    metadata = [] if timestamp is None else [
+        "-metadata", "creation_time=" + datetime.fromtimestamp(timestamp, timezone.utc).isoformat(),
+    ]
+    with tempfile.TemporaryDirectory(prefix=".playback-", dir=destination.parent) as folder:
+        work = Path(folder)
+        staged = work / ("source" + source.suffix.lower())
+        output = work / "video.mp4"
+        try:
+            os.link(source, staged)
+        except OSError:
+            shutil.copy2(source, staged)
+        if codec in H264_CODECS:
+            try:
+                _remux(staged, output, metadata, browser_audio=True)
+            except RuntimeError:
+                _transcode(staged, output, metadata)
+        else:
+            _transcode(staged, output, metadata)
+        output.replace(destination)

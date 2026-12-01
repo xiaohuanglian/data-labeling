@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import mimetypes
+import json
 import os
 import re
 import subprocess
@@ -13,8 +14,10 @@ import threading
 import webbrowser
 from pathlib import Path
 from urllib.parse import unquote
+from uuid import uuid4
 
 from flask import Flask, jsonify, render_template, request, send_file
+import usb_import
 
 # 确保常见视频类型能被正确识别（浏览器播放依赖 Content-Type）
 mimetypes.add_type("video/mp4", ".mp4")
@@ -30,6 +33,7 @@ from nq_name.schema import (
     parse_stem,
     schema_payload,
 )
+from nq_name.checklist import MISSING_SOURCE, export_batch, rename_preview
 from nq_name.rotate_media import (
     css_degrees_from_ccw,
     export_with_display_rotation,
@@ -387,6 +391,87 @@ def safe_video_path(filename: str) -> Path:
 @app.get("/")
 def index():
     return render_template("index.html")
+
+
+_batch_lock = threading.Lock()
+_batch = {}
+
+
+@app.get("/checklist/")
+def checklist_page():
+    return render_template("checklist.html", usb_available=usb_import.supported())
+
+
+@app.get("/api/checklist/usb")
+def checklist_usb_scan():
+    try:
+        return jsonify(usb_import.scan())
+    except usb_import.UsbImportError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.post("/api/checklist/usb")
+def checklist_usb_copy():
+    data = request.get_json() or {}
+    try:
+        return jsonify(usb_import.import_selected(data.get("device"), data.get("ids"), data.get("slot")))
+    except (usb_import.UsbImportError, OSError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.post("/api/checklist/preview")
+def checklist_preview():
+    upload = request.files.get("checklist")
+    if not upload:
+        return jsonify({"error": "请选择现场清单 .xlsx"}), 400
+    try:
+        overrides = json.loads(request.form.get("overrides") or "{}")
+        if not isinstance(overrides, dict) or any(
+            not row.isdigit() or not isinstance(anchors, dict)
+            or any(cam not in {"C0", "C90", "C180", "C270"} or not isinstance(source, str)
+                   or (source != MISSING_SOURCE and not re.fullmatch(r"[AB]/[^/\\]+", source))
+                   for cam, source in anchors.items())
+            for row, anchors in overrides.items()
+        ):
+            raise ValueError("逐行原片选择格式有误")
+        plan = rename_preview(upload.read(), clean_user_path(request.form.get("folder_a", "")),
+                              clean_user_path(request.form.get("folder_b", "")),
+                              request.form.get("front_a"), request.form.get("side_a"),
+                              unused=request.form.get("unused", ""), overrides=overrides)
+    except (ValueError, OSError, RuntimeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    token = uuid4().hex
+    with _batch_lock:
+        _batch.clear()
+        _batch[token] = plan
+    return jsonify({"token": token, **plan})
+
+
+@app.post("/api/checklist/apply")
+def checklist_apply():
+    data = request.get_json() or {}
+    with _batch_lock:
+        plan = _batch.pop(data.get("token"), None)
+    if plan is None:
+        return jsonify({"error": "请重新预览再执行"}), 400
+    try:
+        destination = clean_user_path(data.get("destination", ""))
+        if not destination:
+            default = Path.home() / "Documents" / "动作采集标注" / "命名结果"
+            default.mkdir(parents=True, exist_ok=True)
+            destination = str(default)
+        path = export_batch(plan, destination)
+    except (ValueError, OSError, RuntimeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"output": str(path)})
+
+
+@app.post("/api/checklist/browse")
+def checklist_browse():
+    try:
+        return jsonify({"path": pick_folder("选择视频或输出文件夹")})
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 400
 
 
 @app.get("/api/schema")

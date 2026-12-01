@@ -112,7 +112,7 @@ CAMERAS = [
 NAME_RE = re.compile(
     r"^(?P<subject>P\d+)_"
     r"(?P<action>A\d{2})_"
-    r"(?P<side>[LR])_"
+    r"(?:(?P<side>[LR])_)?"
     r"(?P<label>E\d{2}[CM]?)_"
     r"(?P<rep>V\d{2})_"
     r"(?P<camera>C\w+)$",
@@ -211,7 +211,7 @@ def parse_stem(stem: str) -> dict[str, str] | None:
     return {
         "subject": match.group("subject").upper(),
         "action": match.group("action").upper(),
-        "side": match.group("side").upper(),
+        "side": (match.group("side") or "").upper(),
         "error_code": error_code,
         "label": error_code,
         "rep": match.group("rep").upper(),

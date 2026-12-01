@@ -5,8 +5,13 @@
 from __future__ import annotations
 
 import csv
+import json
+import math
 import os
 import re
+import tempfile
+from functools import wraps
+from threading import RLock
 import webbrowser
 from pathlib import Path
 from urllib.parse import unquote
@@ -15,6 +20,8 @@ import cv2
 from flask import Flask, jsonify, render_template, request, send_file
 
 from capture_time import sort_names
+from nq_name.checklist import BATCH_MANIFEST
+from nq_name.schema import parse_stem
 
 APP_DIR = Path(__file__).resolve().parent
 TEMPLATE_DIR = APP_DIR / "web_templates"
@@ -83,7 +90,10 @@ def video_stem(filename: str) -> str:
 
 def take_key(filename: str) -> str:
     """六段式前五段：受试者_动作_侧别_标签_Rep。机位不同则 key 相同。"""
-    parts = video_stem(filename).split("_")
+    stem = video_stem(filename)
+    if parse_stem(stem):
+        return stem.rsplit("_", 1)[0].casefold()
+    parts = stem.split("_")
     if len(parts) < 6:
         return video_stem(filename).casefold()
     return "_".join(parts[:5]).casefold()
@@ -91,7 +101,12 @@ def take_key(filename: str) -> str:
 
 def parse_video_name(filename: str) -> dict[str, str]:
     """从六段式文件名解析受试者、标签代号、正确/错误。"""
-    match = NAME_RE.match(video_stem(filename))
+    stem = video_stem(filename)
+    parsed = parse_stem(stem)
+    if parsed:
+        code = parsed["error_code"]
+        return {"subject": parsed["subject"], "error_code": code, "label_text": "正确" if code == "E00" else "错误"}
+    match = NAME_RE.match(stem)
     if not match:
         return {
             "subject": (cfg.get("user_id") or "").strip(),
@@ -149,26 +164,62 @@ def labels_csv_path(_filename: str = "") -> Path:
     return labels_csv_path_for(Path(cfg["folder"]))
 
 
-def load_completed_takes_for(folder: Path) -> set[str]:
-    """CSV 里已有来源视频的镜头组视为已完成，不再另写 json。"""
-    rows = read_csv_rows(labels_csv_path_for(folder))
-    takes = {
-        take_key(row.get("来源视频") or "")
-        for row in rows
-        if (row.get("来源视频") or "").strip()
-    }
-    takes.discard("")
-    return takes
+COMPLETION_FILE = "标注完成.json"
+annotation_lock = RLock()
 
 
-def load_completed_takes() -> set[str]:
-    if not cfg.get("folder"):
-        return set()
-    return load_completed_takes_for(Path(cfg["folder"]))
+def serialize_annotation(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        with annotation_lock:
+            return view(*args, **kwargs)
+    return wrapped
 
 
-def take_has_labels(filename: str) -> bool:
-    return take_key(filename) in load_completed_takes()
+def read_json(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+
+
+def batch_takes(folder: Path) -> dict:
+    return read_json(folder.parent / BATCH_MANIFEST).get("takes", {})
+
+
+def update_completion(folder: Path, filename: str, record: dict | None = None) -> None:
+    path = folder / COMPLETION_FILE
+    records = read_json(path)
+    key = take_key(filename)
+    if record is None:
+        if records.get(key, {}).get("source") != filename:
+            return
+        records.pop(key)
+    else:
+        records[key] = record
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as handle:
+        tmp = Path(handle.name)
+        try:
+            with handle:
+                json.dump(records, handle, ensure_ascii=False, indent=2)
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def load_completed_takes_for(folder: Path, rows=None, metadata=None) -> set[str]:
+    rows = read_csv_rows(labels_csv_path_for(folder)) if rows is None else rows
+    metadata = batch_takes(folder) if metadata is None else metadata
+    done = {take_key(row["来源视频"]) for row in rows
+            if row.get("来源视频") and take_key(row["来源视频"]) not in metadata}
+    records = read_json(folder / COMPLETION_FILE)
+    for key, record in records.items():
+        source = record.get("source", "")
+        if source and Path(source).name == source and (folder / source).is_file() and (
+            record.get("reason") or len(group_video_segments(source, rows)) == record.get("segments")
+        ):
+            done.add(key)
+    return done
 
 
 def get_video_fps(video_path: Path) -> float:
@@ -240,21 +291,28 @@ def write_csv_rows(rows: list[dict[str, str]], csv_path: Path) -> None:
             csv_path.unlink()
         return
     csv_path.parent.mkdir(parents=True, exist_ok=True)
-    with csv_path.open("w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=CSV_HEADERS, extrasaction="ignore")
-        writer.writeheader()
-        for i, row in enumerate(rows, start=1):
-            out = {h: row.get(h, "") for h in CSV_HEADERS}
-            out["序号"] = str(i)
-            writer.writerow(out)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8-sig", newline="",
+                                     dir=csv_path.parent, delete=False) as handle:
+        tmp = Path(handle.name)
+        try:
+            with handle:
+                writer = csv.DictWriter(handle, fieldnames=CSV_HEADERS, extrasaction="ignore")
+                writer.writeheader()
+                for i, row in enumerate(rows, start=1):
+                    out = {h: row.get(h, "") for h in CSV_HEADERS}
+                    out["序号"] = str(i)
+                    writer.writerow(out)
+            tmp.replace(csv_path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def row_matches_video(row: dict[str, str], filename: str) -> bool:
-    """前五段相同即同一组镜头：CSV 只保留其中一个机位，其余机位也算已标注。"""
+    """帧号和时间戳只属于实际标注的机位。"""
     source = (row.get("来源视频") or "").strip()
     if not source:
         return False
-    return take_key(source) == take_key(filename)
+    return video_stem(source).casefold() == video_stem(filename).casefold()
 
 
 def rows_for_video(filename: str, rows: list[dict[str, str]] | None = None) -> list[dict[str, str]]:
@@ -280,11 +338,6 @@ def sibling_video_names(filename: str) -> list[str]:
         if take_key(path.name) == key:
             names.append(path.name)
     return sorted(names, key=str.lower) or [filename]
-
-
-def next_action_seq(filename: str) -> int:
-    seqs = [action_seq_int(r) for r in rows_for_video(filename)]
-    return (max(seqs) if seqs else 0) + 1
 
 
 def segment_display_name(action_seq: int, style: str) -> str:
@@ -504,8 +557,8 @@ def apply_selected_path(raw: str) -> None:
     action_subs = discover_action_folders(path)
     if action_subs and not videos_here:
         cfg["root"] = str(path)
-        current = first_incomplete_folder(action_subs)
-        cfg["folder"] = str(current) if current else str(path)
+        current = first_incomplete_folder(action_subs) or action_subs[0]
+        cfg["folder"] = str(current)
         return
     cfg["root"] = ""
     cfg["folder"] = str(path)
@@ -540,21 +593,19 @@ def index():
     )
 
 
-def video_annotation_status(filename: str, completed: set[str] | None = None, rows: list[dict[str, str]] | None = None) -> dict:
-    """点过「下一个视频」的镜头组才算已标注。"""
-    if not cfg["folder"]:
-        return {
-            "filename": filename,
-            "annotated": False,
-            "segment_count": 0,
-        }
-    done = completed if completed is not None else load_completed_takes()
-    all_rows = rows if rows is not None else read_csv_rows(labels_csv_path(filename))
-    segments = group_video_segments(filename, all_rows)
+def video_annotation_status(filename: str, completed: set[str], rows: list[dict], metadata: dict,
+                            completions: dict) -> dict:
+    key = take_key(filename)
+    segments = group_video_segments(filename, rows)
     return {
         "filename": filename,
-        "annotated": take_key(filename) in done,
+        "take_key": key,
+        "annotated": key in completed,
+        "completed_camera": completions.get(key, {}).get("source", "") if key in completed else "",
+        "completion_reason": completions.get(key, {}).get("reason", "") if key in completed else "",
         "segment_count": len(segments),
+        "camera": (parse_stem(video_stem(filename)) or {}).get("camera", ""),
+        "checklist": metadata.get(key),
     }
 
 
@@ -570,11 +621,14 @@ def videos_status():
     if not folder or not Path(folder).is_dir():
         return jsonify({"ok": True, "videos": []})
     videos = list_videos(Path(folder))
-    completed = load_completed_takes()
+    path = Path(folder)
+    metadata = batch_takes(path)
+    completions = read_json(path / COMPLETION_FILE)
     all_rows = read_csv_rows(labels_csv_path(""))
+    completed = load_completed_takes_for(path, all_rows, metadata)
     return jsonify({
         "ok": True,
-        "videos": [video_annotation_status(name, completed, all_rows) for name in videos],
+        "videos": [video_annotation_status(name, completed, all_rows, metadata, completions) for name in videos],
         "action_folders": config_payload().get("action_folders") or [],
         "folder": folder,
         "folder_name": Path(folder).name,
@@ -583,6 +637,7 @@ def videos_status():
 
 
 @app.post("/api/config")
+@serialize_annotation
 def set_config():
     data = request.get_json(force=True) or {}
     if "folder" in data:
@@ -601,6 +656,7 @@ def set_config():
 
 
 @app.post("/api/switch-folder")
+@serialize_annotation
 def switch_folder():
     if not cfg.get("root"):
         return jsonify({"ok": False, "error": "当前不是受试者大文件夹"}), 400
@@ -688,6 +744,7 @@ def video_meta(filename: str):
 
 
 @app.post("/api/mark-rep")
+@serialize_annotation
 def mark_rep():
     """写入一个 Rep 的起止帧，不抽中间帧。"""
     if not cfg["folder"]:
@@ -700,7 +757,7 @@ def mark_rep():
         end_sec = float(data.get("end_sec", 0))
     except (TypeError, ValueError):
         return jsonify({"ok": False, "error": "起止时间无效"}), 400
-    if start_sec < 0 or end_sec < 0:
+    if not all(math.isfinite(t) and t >= 0 for t in (start_sec, end_sec)):
         return jsonify({"ok": False, "error": "起止时间无效"}), 400
     if abs(end_sec - start_sec) < 1e-6:
         return jsonify({"ok": False, "error": "起始点和结束点不能相同"}), 400
@@ -709,7 +766,7 @@ def mark_rep():
 
     folder = Path(cfg["folder"])
     video_path = (folder / filename).resolve()
-    if not filename or not str(video_path).startswith(str(folder.resolve())) or not video_path.is_file():
+    if not filename or video_path.parent != folder.resolve() or not video_path.is_file():
         return jsonify({"ok": False, "error": "视频不存在"}), 400
 
     fps = get_video_fps(video_path)
@@ -724,9 +781,16 @@ def mark_rep():
     start_sec = frame_to_timestamp(start_frame, fps)
     end_sec = frame_to_timestamp(end_frame, fps)
 
-    action_seq = next_action_seq(filename)
     csv_path = labels_csv_path(filename)
     all_rows = read_csv_rows(csv_path)
+    if take_key(filename) in batch_takes(folder):
+        for _, _, rows in group_video_segments(filename, all_rows):
+            existing = segment_meta_from_rows(0, "", rows, csv_path)
+            if existing["start_frame"].isdigit() and existing["end_frame"].isdigit() and (
+                start_frame < int(existing["end_frame"]) and end_frame > int(existing["start_frame"])
+            ):
+                return jsonify({"ok": False, "error": "这一段与当前机位的已标动作重叠"}), 409
+    action_seq = max((action_seq_int(row) for row in rows_for_video(filename, all_rows)), default=0) + 1
     new_row = build_rep_row(
         filename=filename,
         action_seq=action_seq,
@@ -738,6 +802,7 @@ def mark_rep():
     )
     all_rows.append(new_row)
     write_csv_rows(all_rows, csv_path)
+    update_completion(folder, filename)
 
     siblings = sibling_video_names(filename)
     segments, _all_captures, csv_path = load_video_segments_and_captures(filename)
@@ -759,18 +824,44 @@ def mark_rep():
 
 
 @app.post("/api/complete-take")
+@serialize_annotation
 def complete_take():
-    """点「下一个视频」时把当前镜头组标为完成，同组其余机位一并跳过。"""
+    """确认一组的实际标注机位，并在批次内保存完成状态。"""
     if not cfg["folder"]:
         return jsonify({"ok": False, "error": "请先选择视频文件夹"}), 400
     data = request.get_json(force=True) or {}
     filename = (data.get("filename") or "").strip()
-    if not filename:
-        return jsonify({"ok": False, "error": "缺少视频"}), 400
-    if not take_has_labels(filename):
-        return jsonify({"ok": False, "error": "请先至少标注一个 rep，再点下一个视频"}), 400
-    siblings = sibling_video_names(filename)
     current_folder = Path(cfg["folder"])
+    if not filename or filename not in list_videos(current_folder):
+        return jsonify({"ok": False, "error": "视频不存在"}), 400
+    siblings = sibling_video_names(filename)
+    metadata = batch_takes(current_folder).get(take_key(filename))
+    all_rows = read_csv_rows(labels_csv_path(filename))
+    already_done = take_key(filename) in load_completed_takes_for(current_folder, all_rows)
+    segments = group_video_segments(filename, all_rows)
+    reason = str(data.get("reason") or "").strip()
+    if metadata and not (already_done and not reason and not segments):
+        kind = metadata.get("kind")
+        regular = not metadata.get("natural_event")
+        expected = {"动态": 3, "静态": 1}.get(kind) if regular else None
+        error = ""
+        if not segments:
+            error = "当前机位还没有标注区间"
+        elif expected is not None and len(segments) != expected:
+            error = f"{kind}应标 {expected} 段，当前机位已标 {len(segments)} 段"
+        elif regular and kind == "静态":
+            row = segments[0][2][0]
+            try:
+                duration = float(row["动作结束秒"]) - float(row["动作起始秒"])
+            except ValueError:
+                duration = 0
+            if not 4.95 <= duration <= 6.05:
+                error = f"静态保持区间为 {duration:.2f} 秒，清单要求 5–6 秒"
+        if error and not reason:
+            return jsonify({"ok": False, "error": error, "can_override": True}), 422
+        update_completion(current_folder, filename, {"source": filename, "segments": len(segments), "reason": reason})
+    elif not metadata and not already_done:
+        return jsonify({"ok": False, "error": "请先至少标注一个 rep，再点下一个视频"}), 400
     progress = folder_progress(current_folder)
     nxt = next_incomplete_folder(current_folder, 1) if progress["done"] else None
     return jsonify({
@@ -787,6 +878,7 @@ def complete_take():
 
 
 @app.post("/api/update-segment-label")
+@serialize_annotation
 def update_segment_label():
     if not cfg["folder"]:
         return jsonify({"ok": False, "error": "请先选择视频文件夹"}), 400
@@ -825,6 +917,7 @@ def update_segment_label():
 
 
 @app.post("/api/delete-segment")
+@serialize_annotation
 def delete_segment():
     if not cfg["folder"]:
         return jsonify({"ok": False, "error": "请先选择视频文件夹"}), 400
@@ -851,6 +944,7 @@ def delete_segment():
 
     kept = renumber_video_action_seqs(filename, kept)
     write_csv_rows(kept, csv_path)
+    update_completion(Path(cfg["folder"]), filename)
 
     segments, captures, csv_path = load_video_segments_and_captures(filename)
     return jsonify({
@@ -863,6 +957,7 @@ def delete_segment():
 
 
 @app.post("/api/delete-capture")
+@serialize_annotation
 def delete_capture():
     if not cfg["folder"]:
         return jsonify({"ok": False, "error": "请先选择视频文件夹"}), 400
@@ -927,7 +1022,7 @@ def open_browser(port: int) -> None:
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8766"))
     print(f"\n  Rep 起止帧标注工具（Web 版）")
-    print(f"  前五段相同的机位会同步写入同一组起止帧")
+    print(f"  同组机位可切换查看，各机位的帧号分别记录")
     print(f"  浏览器访问: http://127.0.0.1:{port}\n")
     open_browser(port)
     app.run(host="127.0.0.1", port=port, debug=False, threaded=True)

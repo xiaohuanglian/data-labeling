@@ -5,9 +5,10 @@
 from __future__ import annotations
 
 import os
-import subprocess
+import socket
 import sys
 import threading
+import webbrowser
 from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request
@@ -173,8 +174,15 @@ def main() -> None:
         pick_tk(sys.argv[2], sys.argv[3], sys.argv[4])
         return
     ensure_tools()
-    port = int(os.environ.get("PORT", "8780"))
-    url = f"http://127.0.0.1:{port}"
+    operator = "--operator" in sys.argv
+    if operator and "PORT" not in os.environ:
+        with socket.socket() as endpoint:
+            endpoint.bind(("127.0.0.1", 0))
+            port = endpoint.getsockname()[1]
+    else:
+        port = int(os.environ.get("PORT", "8780"))
+    landing = "/nq-name/checklist/" if operator else "/"
+    url = f"http://127.0.0.1:{port}{landing}"
     print(f"\n  数据标注: {url}")
     print("  1 非量化命名   /nq-name/")
     print("  2 非量化标注   /nq-label/")
@@ -182,15 +190,7 @@ def main() -> None:
     print("  4 量化标注     /q-label/")
     print("  iPhone 转码    /compat/\n")
 
-    def _open() -> None:
-        if sys.platform == "darwin":
-            subprocess.run(["open", "-a", "Google Chrome", url], check=False)
-        elif sys.platform == "win32":
-            os.startfile(url)
-        else:
-            subprocess.run(["xdg-open", url], check=False)
-
-    threading.Timer(0.6, _open).start()
+    threading.Timer(0.6, webbrowser.open, args=(url,)).start()
     run_simple("127.0.0.1", port, application, threaded=True, use_reloader=False)
 
 

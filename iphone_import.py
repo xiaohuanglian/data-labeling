@@ -10,7 +10,7 @@ Windows 从 iPhone 复制视频时会改文件名（变成随机串），顺序�
 A001 固定；中间 8 位是拍摄时刻 HHMMSS + 百分秒；_C### 按时间递增。
 nq-name / q-name 本来就按这个顺序排序，改完顺序就对了。
 
-注意：转码会清掉拍摄时间，所以整理顺序要在「iPhone 转码」之前做。
+推荐先预览顺序，再按需转码。用旧版转码时丢失的时间需要从原片找回。
 """
 
 from __future__ import annotations
@@ -20,10 +20,11 @@ import os
 import re
 import subprocess
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from compat_video import VIDEO_EXTS, get_ffmpeg
+from capture_time import parse_creation_date
 
 RAW_STAMP_RE = re.compile(r"^A\d{3}_(\d{8})_C(\d+)", re.IGNORECASE)
 PREFIX_RE = re.compile(r"^A\d{3}$", re.IGNORECASE)
@@ -44,18 +45,6 @@ def _ffmpeg_name(path: Path) -> tuple[str, Path | None]:
         return link.name, link
     except OSError:
         return path.name, None
-
-
-def _parse_iso(text: str) -> datetime:
-    value = text.strip()
-    if re.search(r"[+-]\d{4}$", value):
-        value = f"{value[:-2]}:{value[-2:]}"
-    if value.endswith("Z"):
-        value = f"{value[:-1]}+00:00"
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
 
 
 def read_tags(path: Path) -> dict[str, str]:
@@ -98,7 +87,7 @@ def probe_created(path: Path) -> tuple[float, datetime, str] | None:
         if not raw:
             continue
         try:
-            moment = _parse_iso(raw)
+            moment = parse_creation_date(raw)
         except ValueError:
             continue
         return moment.timestamp(), moment.astimezone(), key
