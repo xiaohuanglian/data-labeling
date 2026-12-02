@@ -30,7 +30,13 @@ def get_ffmpeg() -> str:
         raise RuntimeError(
             "缺少 imageio-ffmpeg，请先执行：pip install -r requirements.txt"
         ) from exc
-    return imageio_ffmpeg.get_ffmpeg_exe()
+    try:
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except RuntimeError as exc:
+        raise RuntimeError(
+            "找不到可用的 ffmpeg（转码、读拍摄时间都要用它）。便携包请先完整解压到本地磁盘，"
+            "再双击「自检.cmd」，按自检给出的提示处理。"
+        ) from exc
 
 
 def pick_folder() -> str:

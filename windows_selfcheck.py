@@ -132,6 +132,70 @@ def _run(args: list, cwd: Path | None = None, timeout: int = 300):
 # ---- 各项检查 -----------------------------------------------------------
 
 
+def _ffmpeg_bin_dir() -> Path | None:
+    """包里 ffmpeg 应该待的目录（拿不到就返回 None）。"""
+    try:
+        from imageio_ffmpeg._utils import _get_bin_dir
+
+        return Path(_get_bin_dir())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _ffmpeg_advice() -> str:
+    return (
+        "在资源管理器里打开 runtime\\Lib\\site-packages\\imageio_ffmpeg\\binaries："
+        "里面没有 ffmpeg-*.exe（或大小不是 100 MB 左右）就是没解压全，用 7-Zip 重新解压整包；"
+        "文件在的话，右键它 → 属性 → 勾「解除锁定」，再把便携包整个目录加进 Windows 安全中心的排除项，"
+        "然后重跑自检。开发机上执行 pip install -r requirements.txt。"
+    )
+
+
+def _ffmpeg_diagnosis() -> list:
+    """ffmpeg 找不到时，逐条查清到底是「文件不在」还是「文件在但被拦住」。"""
+    lines = []
+    folder = _ffmpeg_bin_dir()
+    if folder is None:
+        lines.append("查不到 imageio_ffmpeg 的 binaries 目录：这个包的依赖没装全。")
+        return lines
+    lines.append("包里放 ffmpeg 的目录：%s" % folder)
+    if not folder.is_dir():
+        lines.append("这个目录不存在 → 解压不完整，或者被安全软件删掉了。")
+        return lines
+    found = sorted(item for item in folder.glob("ffmpeg-*") if item.is_file())
+    if not found:
+        lines.append("这个目录里没有任何 ffmpeg-* 文件 → 解压不完整，或者被安全软件删掉了。")
+        return lines
+    for item in found:
+        try:
+            size = item.stat().st_size
+        except OSError:
+            size = -1
+        lines.append("找到文件：%s（%.1f MB）" % (item.name, size / 1024 / 1024))
+    exe = found[0]
+    try:
+        proc = subprocess.run(
+            [str(exe), "-version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+    except Exception as exc:  # noqa: BLE001
+        lines.append("直接运行它失败：%s" % exc)
+        lines.append("→ 文件在，但 Windows 不让它跑：多半是杀毒软件拦了，或者没解除锁定。")
+        return lines
+    text = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    if proc.returncode != 0 or not text:
+        lines.append("直接运行它退出码 %s：%s" % (proc.returncode, _tail(text, 300)))
+        lines.append("→ 文件在，但跑不起来：多半被安全软件拦了，或解压时被截断。")
+        return lines
+    lines.append("直接运行它可以：%s" % text.splitlines()[0].strip())
+    lines.append("→ 能跑却找不到，把这个文件的完整路径填进环境变量 IMAGEIO_FFMPEG_EXE 再启动工具。")
+    return lines
+
+
 def check_env() -> None:
     version = sys.version.split()[0]
     print("   Python：%s" % version)
@@ -147,11 +211,12 @@ def check_env() -> None:
     try:
         ffmpeg = compat_video.get_ffmpeg()
     except Exception as exc:  # noqa: BLE001
+        for line in _ffmpeg_diagnosis():
+            print("   " + line)
         fail(
             "找不到 ffmpeg：%s" % exc,
             "读创作时间、造测试片、转码全靠这个二进制，缺了整条链路都不能用。",
-            "确认便携包完整（runtime\\Lib\\site-packages\\imageio_ffmpeg\\binaries 里有 ffmpeg-*.exe）；"
-            "开发机上执行 pip install -r requirements.txt。",
+            _ffmpeg_advice(),
         )
     print("   ffmpeg：%s" % ffmpeg)
     proc = _run([ffmpeg, "-version"], timeout=60)
