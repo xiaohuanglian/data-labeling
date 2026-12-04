@@ -10,10 +10,11 @@ let previewResult;
 let editingRow;
 
 const dateLabel = stamp => stamp ? new Date(stamp).toLocaleString() : "无拍摄时间";
+const takeLabel = row => (row.takes && row.takes.length ? row.takes.join("、") : row.take ? String(row.take) : "—");
 
 function chooseMatch(row) {
   editingRow = row;
-  get("matchTitle").textContent = `Excel 第 ${row.excel_row} 行 · 实拍序 ${row.take}`;
+  get("matchTitle").textContent = `Excel 第 ${row.excel_row} 行 · 实拍序 ${takeLabel(row)}`;
   const fields = get("matchFields");
   fields.replaceChildren();
   for (const cam of row.cameras) {
@@ -52,7 +53,7 @@ function renderPreviewRows() {
     if (row.skipped && !get("showSkipped").checked) continue;
     const tr = document.createElement("tr");
     const values = [
-      `${row.excel_row}／${row.plan}`, row.take || "—",
+      `${row.excel_row}／${row.plan}`, takeLabel(row),
       [`${row.label} · ${row.side || "未选侧"} · ${row.kind} · ${row.orientation}`,
         [row.severity, row.condition].filter(Boolean).join(" · ")],
       row.files.map(file => `${file.camera} · ${file.source_phone}/${file.original}
@@ -65,7 +66,7 @@ ${dateLabel(file.recorded_at)}`),
       cell.textContent = Array.isArray(value) ? value.join("\n") : value;
     }
     if (row.issue || row.warning) tr.lastChild.className = "issue";
-    if (!row.skipped && row.take && row.cameras.length === 2) {
+    if (!row.skipped && row.takes?.length && row.cameras.length === 2) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "btn secondary";
