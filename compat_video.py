@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import uuid
 from datetime import datetime, timezone
@@ -23,7 +24,36 @@ HEVC_CODECS = {"hevc", "h265", "hev1", "hvc1", "dvhe", "dvh1"}
 H264_CODECS = {"h264", "avc", "avc1"}
 
 
+def _ffmpeg_candidates() -> list[Path]:
+    """按「最可能是我们自己包里那份」的顺序，列出所有该找的地方。
+
+    便携包里 ffmpeg 在 runtime/Lib/site-packages/imageio_ffmpeg/binaries/ 下。
+    Windows 上 imageio 自己的探测偶尔会找不到（解压工具改名、路径带中文、权限），
+    所以这里自己再找一遍，找到就用，不必依赖它的探测结果。
+    """
+    here = Path(__file__).resolve().parent
+    roots = [Path(sys.executable).resolve().parent, here, here.parent]
+    found: list[Path] = []
+    for root in roots:
+        found.extend([root / "ffmpeg.exe", root / "ffmpeg"])
+    for root in roots:
+        for folder in (
+            root / "Lib" / "site-packages" / "imageio_ffmpeg" / "binaries",
+            root / "site-packages" / "imageio_ffmpeg" / "binaries",
+            root / "imageio_ffmpeg" / "binaries",
+        ):
+            if folder.is_dir():
+                found.extend(sorted(path for path in folder.glob("ffmpeg-*") if path.is_file()))
+    return found
+
+
 def get_ffmpeg() -> str:
+    override = os.environ.get("IMAGEIO_FFMPEG_EXE")
+    if override and Path(override).is_file():
+        return override
+    for candidate in _ffmpeg_candidates():
+        if candidate.is_file():
+            return str(candidate)
     try:
         import imageio_ffmpeg
     except ImportError as exc:
@@ -35,7 +65,7 @@ def get_ffmpeg() -> str:
     except RuntimeError as exc:
         raise RuntimeError(
             "找不到可用的 ffmpeg（转码、读拍摄时间都要用它）。便携包请先完整解压到本地磁盘，"
-            "再双击「自检.cmd」，按自检给出的提示处理。"
+            "再双击「诊断.cmd」，把生成的 诊断报告.txt 发回给开发。"
         ) from exc
 
 

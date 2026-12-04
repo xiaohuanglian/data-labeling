@@ -1,7 +1,8 @@
 """现场诊断：一次查清「便携包缺了什么 / ffmpeg 为什么用不了 / 这台机器能不能跑」。
 
 放在便携包根目录（和 双击开始.cmd 同一层），双击 诊断.cmd。
-只读检查，不改动任何文件；报告同时写到 诊断报告.txt。
+只读检查，不改动任何文件；报告由脚本自己写到同目录的 诊断报告.txt
+（UTF-8 带 BOM，记事本直接能看），不依赖 cmd 的重定向。
 """
 
 from __future__ import annotations
@@ -60,6 +61,47 @@ def problem(text: str) -> None:
 def note(text: str) -> None:
     notes.append(text)
     print("  ·  " + text)
+
+
+class _Tee:
+    """同时往屏幕和报告文件写；屏幕编码不了就跳过，不能让诊断本身崩掉。"""
+
+    def __init__(self, *streams):
+        self.streams = streams
+
+    def write(self, text: str) -> int:
+        for stream in self.streams:
+            try:
+                stream.write(text)
+            except (UnicodeEncodeError, OSError):
+                pass
+        return len(text)
+
+    def flush(self) -> None:
+        for stream in self.streams:
+            try:
+                stream.flush()
+            except OSError:
+                pass
+
+
+def check_candidates(root: Path) -> None:
+    head("[3] 工具会按顺序找这些位置（找到第一个能用的就用它）")
+    try:
+        sys.path.insert(0, str(root / "app"))
+        import compat_video
+    except Exception as exc:  # noqa: BLE001
+        problem("连 app/compat_video.py 都导入不了：%s" % exc)
+        return
+    for path in compat_video._ffmpeg_candidates():
+        if path.is_file():
+            ok("找到：%s（%.1f MB）" % (path, path.stat().st_size / 1024 / 1024))
+        else:
+            say("没有：%s" % path)
+    try:
+        ok("工具最后会用：%s" % compat_video.get_ffmpeg())
+    except Exception as exc:  # noqa: BLE001
+        problem("按这个顺序也找不到 ffmpeg：%s" % exc)
 
 
 def check_package(root: Path) -> None:
@@ -217,6 +259,25 @@ def check_environment(root: Path) -> None:
 
 def main() -> int:
     root = Path(__file__).resolve().parent
+    report = root / "诊断报告.txt"
+    original = sys.stdout
+    try:
+        handle = open(report, "w", encoding="utf-8-sig", newline="\n")
+    except OSError as exc:
+        print("写不了报告文件 %s：%s" % (report, exc))
+        return _run_checks(root)
+    sys.stdout = _Tee(original, handle)
+    try:
+        code = _run_checks(root)
+    finally:
+        sys.stdout = original
+        handle.close()
+    print()
+    print("报告已写到：%s" % report)
+    return code
+
+
+def _run_checks(root: Path) -> int:
     print("=" * 62)
     print(" 数据标注工具 · 现场诊断报告")
     print("=" * 62)
@@ -228,6 +289,7 @@ def main() -> int:
 
     check_package(root)
     check_ffmpeg_file(root / FF_REL)
+    check_candidates(root)
     check_imageio(root / FF_REL)
     check_libs()
     check_environment(root)

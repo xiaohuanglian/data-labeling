@@ -9,13 +9,9 @@ from pathlib import Path
 
 
 def get_ffmpeg() -> str:
-    try:
-        import imageio_ffmpeg
-    except ImportError as exc:
-        raise RuntimeError(
-            "缺少 imageio-ffmpeg，请在本目录执行: pip3 install imageio-ffmpeg"
-        ) from exc
-    return imageio_ffmpeg.get_ffmpeg_exe()
+    from compat_video import get_ffmpeg as _get_ffmpeg
+
+    return _get_ffmpeg()
 
 
 def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:

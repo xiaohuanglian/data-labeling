@@ -79,10 +79,13 @@ CAMS = ("c0", "c90", "c180", "c270")
 def find_ffmpeg() -> str:
     """用项目依赖 imageio-ffmpeg 自带的程序，不要求同事另装。"""
     try:
-        import imageio_ffmpeg
+        from compat_video import get_ffmpeg
     except ImportError as exc:
         raise RuntimeError("剪切组件还没装好。请关掉页面，重新双击 run.bat（Mac 用 run.sh）。") from exc
-    path = imageio_ffmpeg.get_ffmpeg_exe()
+    try:
+        path = get_ffmpeg()
+    except RuntimeError as exc:
+        raise RuntimeError("剪切组件还没装好。请关掉页面，重新双击 run.bat（Mac 用 run.sh）。") from exc
     if not path or not Path(path).is_file():
         raise RuntimeError("剪切组件还没装好。请关掉页面，重新双击 run.bat（Mac 用 run.sh）。")
     return str(path)
