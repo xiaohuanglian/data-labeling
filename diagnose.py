@@ -11,6 +11,7 @@ import base64
 import datetime
 import hashlib
 import importlib
+import importlib.metadata
 import os
 import platform
 import shutil
@@ -33,6 +34,8 @@ PACKAGE_FILES = (
     "使用说明.txt",
 )
 LIBS = ("flask", "cv2", "numpy", "PIL", "imageio_ffmpeg")
+# 安装包名和模块名不一样的那几个：查版本要用前者
+DIST_NAMES = {"cv2": "opencv-python", "PIL": "pillow", "imageio_ffmpeg": "imageio-ffmpeg"}
 
 problems: list[str] = []
 notes: list[str] = []
@@ -193,7 +196,7 @@ def check_ffmpeg_file(folder: Path) -> Path | None:
 
 
 def check_imageio(folder: Path) -> None:
-    head("[3] 工具自己是怎么找 ffmpeg 的")
+    head("[4] 工具自己是怎么找 ffmpeg 的")
     try:
         import imageio_ffmpeg
         from imageio_ffmpeg._utils import _get_bin_dir
@@ -218,19 +221,24 @@ def check_imageio(folder: Path) -> None:
 
 
 def check_libs() -> None:
-    head("[4] 依赖库")
+    head("[5] 依赖库")
     for name in LIBS:
         try:
             module = importlib.import_module(name)
         except Exception as exc:  # noqa: BLE001
             problem("导入 %s 失败：%s" % (name, exc))
             continue
-        version = getattr(module, "__version__", "") or getattr(module, "VERSION", "")
+        try:
+            # 走安装包元数据查版本；直接读 module.__version__ 会让 Flask 3.2 之前
+            # 打一行 DeprecationWarning，报告里混进红字容易吓到现场同事。
+            version = importlib.metadata.version(DIST_NAMES.get(name, name))
+        except Exception:  # noqa: BLE001
+            version = getattr(module, "VERSION", "") or ""
         ok("%-16s %s" % (name, version))
 
 
 def check_environment(root: Path) -> None:
-    head("[5] 临时目录、硬链接、磁盘")
+    head("[6] 临时目录、硬链接、磁盘")
     say("包所在位置：%s（盘符 %s）" % (root, root.drive or "?"))
     if str(root).startswith("\\\\"):
         problem("包在网络位置上（\\\\ 开头）——拷到本机磁盘再用，网络盘会拖慢甚至失败")
@@ -294,7 +302,7 @@ def _run_checks(root: Path) -> int:
     check_libs()
     check_environment(root)
 
-    head("[6] 结论")
+    head("[7] 结论")
     if problems:
         for item in problems:
             print("  [!!] " + item)
