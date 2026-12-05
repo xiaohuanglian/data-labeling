@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import base64
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -167,16 +169,42 @@ if ($chosen) {
 
 
 def _pick_windows(prompt: str, kind: str) -> str:
-    path, failed = _pick_windows_powershell(prompt, kind)
+    path, failed, detail = _pick_windows_powershell(prompt, kind)
     if failed:
         tk_path = _pick_windows_tk(prompt, kind)
         if tk_path is None:
-            raise RuntimeError("没有打开文件夹窗口")
+            raise RuntimeError(
+                "打不开系统选择窗口。请直接把路径粘进输入框：在资源管理器里打开那个文件夹，"
+                "点一下地址栏、复制，再粘回来。"
+                + (f"（技术信息：{detail}）" if detail else "")
+            )
         path = tk_path
     path = clean_user_path(path or "")
     if not path:
         raise RuntimeError("没有选择文件夹")
     return path
+
+
+def _powershell_exe() -> str:
+    found = shutil.which("powershell.exe") or shutil.which("powershell")
+    if found:
+        return found
+    fallback = os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"),
+        "System32", "WindowsPowerShell", "v1.0", "powershell.exe",
+    )
+    return fallback if os.path.isfile(fallback) else "powershell.exe"
+
+
+def _decode_console(raw: bytes) -> str:
+    if not raw:
+        return ""
+    for encoding in ("utf-8", "mbcs"):
+        try:
+            return raw.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", "replace")
 
 
 def _hidden_startupinfo():
@@ -219,36 +247,46 @@ def _pick_windows_tk(prompt: str, kind: str) -> str | None:
     return result.stdout.decode("utf-8", "replace")
 
 
-def _pick_windows_powershell(prompt: str, kind: str) -> tuple[str, bool]:
-    """返回 (路径, 是否失败)。取消选择时路径为空、失败为假。"""
+def _pick_windows_powershell(prompt: str, kind: str) -> tuple[str, bool, str]:
+    """返回 (路径, 是否失败, 失败详情)。取消选择时路径为空、失败为假。
+
+    走 -EncodedCommand（和 USB 导入同一套路），避免多行脚本经命令行引号被拆坏；
+    便携包里的 Python 没有 tkinter，所以这条 PowerShell 路径是 Windows 上唯一的窗口来源。
+    """
     fd, out_path = tempfile.mkstemp(prefix="pick-folder-", suffix=".txt")
     os.close(fd)
     env = os.environ.copy()
     env["PICK_TITLE"] = prompt
     env["PICK_KIND"] = kind
     env["PICK_OUT"] = out_path
+    encoded = base64.b64encode(_PS_PICK.encode("utf-16-le")).decode("ascii")
     try:
         result = subprocess.run(
-            ["powershell", "-NoProfile", "-STA", "-Command", _PS_PICK],
+            [_powershell_exe(), "-NoProfile", "-STA", "-NonInteractive",
+             "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
             check=False,
             capture_output=True,
             env=env,
             stdin=subprocess.DEVNULL,
             startupinfo=_hidden_startupinfo(),
         )
-    except FileNotFoundError:
-        return "", True
-    finally:
-        text = ""
-        try:
-            with open(out_path, encoding="utf-8") as handle:
-                text = handle.read()
-        except OSError:
-            text = ""
+    except OSError as exc:
         try:
             os.remove(out_path)
         except OSError:
             pass
+        return "", True, f"启动 PowerShell 失败：{exc}"
+    text = ""
+    try:
+        with open(out_path, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        text = ""
+    try:
+        os.remove(out_path)
+    except OSError:
+        pass
     if result.returncode != 0 and not text.strip():
-        return "", True
-    return text, False
+        detail = _decode_console(result.stderr or result.stdout or b"").strip()
+        return "", True, " ".join(detail.split())[-400:]
+    return text, False, ""

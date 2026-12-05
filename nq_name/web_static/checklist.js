@@ -93,15 +93,24 @@ async function post(path, body, json = false) {
 
 for (const button of document.querySelectorAll("[data-browse]")) {
   button.addEventListener("click", async () => {
+    const input = get(button.dataset.browse);
+    status.textContent = "正在打开选择窗口……它有时会出现在浏览器后面，请看看任务栏。";
+    status.scrollIntoView({block: "center"});
+    button.disabled = true;
     try {
       const result = await post("browse", {});
       if (result.path) {
-        const input = get(button.dataset.browse);
         input.value = result.path;
         input.dispatchEvent(new Event("input", {bubbles: true}));
+        status.textContent = `已选择：${result.path}`;
+      } else {
+        status.textContent = "没有选择（窗口被取消了）。也可以直接把路径粘进输入框。";
       }
     } catch (error) {
       status.textContent = error.message;
+      status.scrollIntoView({block: "center"});
+    } finally {
+      button.disabled = false;
     }
   });
 }
