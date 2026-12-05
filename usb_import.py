@@ -173,7 +173,7 @@ def import_selected(device: str, ids: list[str], slot: str):
         raise UsbImportError("USB 自动导入用于 Windows。")
     root = Path.home() / "Documents" / "动作采集标注" / "手机原片"
     root.mkdir(parents=True, exist_ok=True)
-    output = Path(tempfile.mkdtemp(prefix=f"手机{slot}-", dir=root))
+    output = Path(tempfile.mkdtemp(prefix="主机位-" if slot == "A" else "相对机位-", dir=root))
     try:
         selected = list(dict.fromkeys(ids))
         answer = _run("copy", {"device": device, "ids": selected, "output": str(output)})
