@@ -57,16 +57,22 @@
     </details>
     <div class="controls">
       <div>
-        <label for="front_a">「正面／背对屏幕」那组：主机位拍的是</label>
-        <select id="front_a" name="front_a" required><option value="">请选择</option><option value="C0">C0（正对屏幕）</option><option value="C180">C180（背对屏幕）</option></select>
-      </div>
-      <div>
-        <label for="side_a">「侧面」那组：同一台手机拍的是</label>
-        <select id="side_a" name="side_a" required><option value="">请选择</option><option>C90</option><option>C270</option></select>
+        <label for="front_a">两台手机里，<strong>主机位</strong>那台在拍「正面／背对屏幕」的动作时，放在受试者的哪一边？</label>
+        <select id="front_a" name="front_a" required>
+          <option value="">请选择</option>
+          <option value="C0">正前方（清单里写 C0）</option>
+          <option value="C180">背后（清单里写 C180）</option>
+        </select>
+        <p id="sideHint">选好上面这一项，侧面那组的机位会自动配好。</p>
       </div>
       <button id="preview" class="btn primary">预览匹配</button>
     </div>
-    <p>只填主机位这一台的两个角度，另一台的机位自动配好（C0↔C180、C90↔C270）。拿不准就看原片：画面里人正对镜头的那台，拍的就是 C0。</p>
+    <details>
+      <summary>侧面那组不是 C90／C270？点开自己改</summary>
+      <label for="side_a">拍「侧面」的动作时，主机位那台放在受试者的哪一边？</label>
+      <select id="side_a" name="side_a" required><option>C90</option><option>C270</option></select>
+    </details>
+    <p>主机位＝「正面／背对屏幕」那组里正对受试者的那台，相对机位＝站在它对面那台（机位自动配对：C0↔C180、C90↔C270）。整个现场摆法没换过的话，这里选一次就不用再动。</p>
   </form>
   <p id="status" role="status" aria-live="polite"></p>
   <section id="previewPanel" class="batch-preview" hidden>

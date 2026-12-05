@@ -130,6 +130,31 @@ form.addEventListener("input", event => {
 get("confirmed").addEventListener("change", updateApply);
 get("destination").addEventListener("input", updateApply);
 
+// 机位：只问主机位在「正面／背对」那组站哪边，侧面那组按 C0→C90、C180→C270 自动配。
+// 摆法特殊时展开 details 里的 side_a 自己改，改过之后就不再自动覆盖。
+const frontSelect = get("front_a");
+const sideSelect = get("side_a");
+const sideHint = get("sideHint");
+let sideChosen = false;
+
+function syncSide() {
+  if (!sideChosen) sideSelect.value = frontSelect.value === "C180" ? "C270" : "C90";
+  const other = sideSelect.value === "C90" ? "C270" : "C90";
+  sideHint.textContent = frontSelect.value
+    ? `侧面那组按 ${sideSelect.value} 记录（另一台 ${other}）。`
+    : "选好上面这一项，侧面那组的机位会自动配好（正前方 C0 → 侧面 C90，背后 C180 → 侧面 C270）。";
+}
+
+frontSelect.addEventListener("change", () => {
+  sideChosen = false;
+  syncSide();
+});
+sideSelect.addEventListener("change", () => {
+  sideChosen = true;
+  syncSide();
+});
+syncSide();
+
 form.addEventListener("submit", async event => {
   event.preventDefault();
   get("preview").disabled = true;
