@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -115,7 +116,17 @@ def pick_tk(prompt: str, kind: str, out_path: str) -> None:
 
 _PS_PICK = r"""
 $ErrorActionPreference = "Stop"
-Add-Type -TypeDefinition @"
+Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.ShowInTaskbar = $false
+$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+$owner.Size = New-Object System.Drawing.Size(1, 1)
+$owner.Show()
+$owner.Activate()
+try {
+  Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class PickForeground {
@@ -135,32 +146,39 @@ public static class PickForeground {
   }
 }
 "@
-Add-Type -AssemblyName System.Windows.Forms
-$owner = New-Object System.Windows.Forms.Form
-$owner.TopMost = $true
-$owner.ShowInTaskbar = $false
-$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
-$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
-$owner.Size = New-Object System.Drawing.Size(1, 1)
-$owner.Show()
-$owner.Activate()
-[PickForeground]::Steal($owner.Handle) | Out-Null
-$chosen = ""
-if ($env:PICK_KIND -eq "file") {
-  $dialog = New-Object System.Windows.Forms.OpenFileDialog
-  $dialog.Title = $env:PICK_TITLE
-  $dialog.Filter = "CSV (*.csv)|*.csv|All (*.*)|*.*"
-  $ok = $dialog.ShowDialog($owner)
-  if ($ok -eq [System.Windows.Forms.DialogResult]::OK) { $chosen = $dialog.FileName }
-} else {
-  $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-  $dialog.Description = $env:PICK_TITLE
-  $dialog.UseDescriptionForTitle = $true
-  $dialog.RootFolder = [System.Environment+SpecialFolder]::MyComputer
-  $ok = $dialog.ShowDialog($owner)
-  if ($ok -eq [System.Windows.Forms.DialogResult]::OK) { $chosen = $dialog.SelectedPath }
+  [PickForeground]::Steal($owner.Handle) | Out-Null
+} catch {
+  # 抢不到前台不影响弹窗，继续
 }
-$owner.Close()
+$chosen = ""
+try {
+  if ($env:PICK_KIND -eq "file") {
+    $dialog = New-Object System.Windows.Forms.OpenFileDialog
+    try { $dialog.Title = $env:PICK_TITLE } catch { }
+    $dialog.Filter = "CSV (*.csv)|*.csv|All (*.*)|*.*"
+    if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $chosen = $dialog.FileName }
+  } else {
+    $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+    try { $dialog.Description = $env:PICK_TITLE } catch { }
+    $dialog.RootFolder = [System.Environment+SpecialFolder]::MyComputer
+    if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $chosen = $dialog.SelectedPath }
+  }
+} finally {
+  $owner.Close()
+}
+if ($chosen) {
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  [System.IO.File]::WriteAllText($env:PICK_OUT, $chosen, $utf8)
+}
+"""
+
+
+_PS_PICK_COM = r"""
+$ErrorActionPreference = "Stop"
+$shell = New-Object -ComObject Shell.Application
+$folder = $shell.BrowseForFolder(0, $env:PICK_TITLE, 65, 17)
+$chosen = ""
+if ($folder -ne $null) { $chosen = $folder.Self.Path }
 if ($chosen) {
   $utf8 = New-Object System.Text.UTF8Encoding $false
   [System.IO.File]::WriteAllText($env:PICK_OUT, $chosen, $utf8)
@@ -207,6 +225,13 @@ def _decode_console(raw: bytes) -> str:
     return raw.decode("utf-8", "replace")
 
 
+def _clean_ps_detail(text: str) -> str:
+    """PowerShell 的报错有时是 CLIXML（带 _x000D_ 和 XML 标签），先洗成人看的。"""
+    text = re.sub(r"_x000[0-9A-Fa-f]_", " ", text)
+    text = re.sub(r"<[^>]*>", " ", text)
+    return " ".join(text.split())[-400:]
+
+
 def _hidden_startupinfo():
     info = subprocess.STARTUPINFO()
     info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -250,20 +275,32 @@ def _pick_windows_tk(prompt: str, kind: str) -> str | None:
 def _pick_windows_powershell(prompt: str, kind: str) -> tuple[str, bool, str]:
     """返回 (路径, 是否失败, 失败详情)。取消选择时路径为空、失败为假。
 
-    走 -EncodedCommand（和 USB 导入同一套路），避免多行脚本经命令行引号被拆坏；
-    便携包里的 Python 没有 tkinter，所以这条 PowerShell 路径是 Windows 上唯一的窗口来源。
+    便携包里的 Python 没有 tkinter，Windows 上能弹窗的只剩 PowerShell，所以这里试两套：
+    先 WinForms 的文件夹对话框，失败（老版 .NET 缺属性、被策略拦等）再退回 Shell.Application。
+    两套都走 -EncodedCommand，避免多行脚本被命令行引号拆坏。
     """
+    detail = ""
+    scripts = [_PS_PICK] if kind == "file" else [_PS_PICK, _PS_PICK_COM]
+    for script in scripts:
+        path, failed, why = _run_ps_pick(script, prompt, kind)
+        if not failed:
+            return path, False, ""
+        detail = why or detail
+    return "", True, detail
+
+
+def _run_ps_pick(script: str, prompt: str, kind: str) -> tuple[str, bool, str]:
     fd, out_path = tempfile.mkstemp(prefix="pick-folder-", suffix=".txt")
     os.close(fd)
     env = os.environ.copy()
     env["PICK_TITLE"] = prompt
     env["PICK_KIND"] = kind
     env["PICK_OUT"] = out_path
-    encoded = base64.b64encode(_PS_PICK.encode("utf-16-le")).decode("ascii")
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     try:
         result = subprocess.run(
-            [_powershell_exe(), "-NoProfile", "-STA", "-NonInteractive",
-             "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+            [_powershell_exe(), "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass",
+             "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
             check=False,
             capture_output=True,
             env=env,
@@ -287,6 +324,6 @@ def _pick_windows_powershell(prompt: str, kind: str) -> tuple[str, bool, str]:
     except OSError:
         pass
     if result.returncode != 0 and not text.strip():
-        detail = _decode_console(result.stderr or result.stdout or b"").strip()
-        return "", True, " ".join(detail.split())[-400:]
+        detail = _decode_console(result.stderr or result.stdout or b"")
+        return "", True, _clean_ps_detail(detail)
     return text, False, ""
