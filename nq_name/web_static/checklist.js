@@ -214,7 +214,14 @@ if (usbDialog) {
         else checked.delete(video.id);
         updateSelection();
       });
-      caption.append(control, ` ${video.name}  ${video.date || "日期未读取"}`);
+      const clock = video.seconds
+        ? `${Math.floor(video.seconds / 60)}:${String(video.seconds % 60).padStart(2, "0")}` : "";
+      const detail = [
+        video.date || "日期未读取",
+        video.size ? `${(video.size / 1048576).toFixed(1)} MB` : "",
+        clock,
+      ].filter(Boolean).join(" · ");
+      caption.append(control, ` ${video.name}  ${detail}`);
       usbList.append(caption);
     }
     updateSelection();
@@ -256,6 +263,9 @@ if (usbDialog) {
       usbDate.replaceChildren(new Option("全部日期", ""), ...dates.map(date => new Option(date, date)));
       usbStatus.textContent = videos.length ? `${phone}，共 ${videos.length} 条。请勾选本次拍摄的原片。`
         : "没有找到视频。如果视频只保存在拍摄 App 内，请先导出到相册。";
+      if (videos.length && dates.length === 0) {
+        usbStatus.textContent += " 这台手机读不出拍摄日期：可以按文件名和大小挑，或直接点「勾选当前显示的全部视频」。";
+      }
       get("usbSelection").hidden = videos.length === 0;
       showFiles();
     } catch (error) {

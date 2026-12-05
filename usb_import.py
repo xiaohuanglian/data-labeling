@@ -48,13 +48,20 @@ function Videos($folder, $prefix, $depth) {
             $size = $item.ExtendedProperty('System.Size')
             if (-not $size) { $size = $item.Size }
             $size = $size -as [long]
-            $when = $item.ExtendedProperty('System.Media.DateEncoded')
+            # iPhone 视频在 MTP 上通常没有 Media.DateEncoded / Photo.DateTaken；
+            # 资源管理器里能显示的那个日期来自 System.ItemDate，先查它。
+            $when = $item.ExtendedProperty('System.ItemDate')
+            if (-not $when) { $when = $item.ExtendedProperty('System.DateCreated') }
+            if (-not $when) { $when = $item.ExtendedProperty('System.Media.DateEncoded') }
             if (-not $when) { $when = $item.ExtendedProperty('System.Photo.DateTaken') }
             if (-not $when) { $when = $item.ModifyDate }
             $date = $when -as [DateTime]
+            # 时长单位是 100 纳秒，取不到就是 0（界面上不显示）
+            $seconds = $item.ExtendedProperty('System.Media.Duration') -as [long]
             [PSCustomObject]@{
                 id = $prefix + '/' + $name; name = $name; item = $item; size = $size
                 date = $(if ($date -and $date.Year -ge 2000) { $date.ToString('yyyy-MM-dd HH:mm:ss') } else { '' })
+                seconds = $(if ($seconds -and $seconds -gt 0) { [int]($seconds / 10000000) } else { 0 })
             }
         }
     }
@@ -62,7 +69,7 @@ function Videos($folder, $prefix, $depth) {
 $phone = $phones[0]
 $videos = @(Videos $phone.GetFolder '' 0)
 if ($env:LABEL_USB_MODE -eq 'scan') {
-    Result @{ state='ok'; device=$phone.Name; videos=@($videos | Select-Object id,name,date) }
+    Result @{ state='ok'; device=$phone.Name; videos=@($videos | Select-Object id,name,date,size,seconds) }
     exit
 }
 $request = Get-Content -Raw -Encoding UTF8 -LiteralPath $env:LABEL_USB_REQUEST | ConvertFrom-Json
