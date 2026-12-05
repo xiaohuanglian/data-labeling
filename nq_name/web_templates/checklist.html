@@ -26,7 +26,7 @@
 <main>
   <a href="../">返回非量化命名</a>
   <h1>按现场清单批量命名</h1>
-  <p>先选择清单，再分两次导入拍摄用的手机。保留正式录制中的旧片和异常片，试录片单独放置。</p>
+  <p>先选择清单，再分两次导入两台拍摄手机：<strong>主机位</strong>是「正面／背对屏幕」那组里正对屏幕的那台，<strong>相对机位</strong>是站在它对面那台。保留正式录制中的旧片和异常片，试录片单独放置。</p>
   <p>工具会生成可播放的 MP4 命名副本并保留原片。{% if not usb_available %}在 Mac 上可先用「图像捕捉」把两台 iPhone 的视频分别导入两个文件夹。{% endif %}</p>
   <form id="batchForm" class="card">
     <div>
@@ -34,38 +34,39 @@
       <input id="checklist" name="checklist" type="file" accept=".xlsx" required>
     </div>
     <div>
-      <label for="folder_a">手机 A 原片目录</label>
+      <label for="folder_a">主机位原片目录</label>
       <div class="picker-row">
         <input id="folder_a" name="folder_a" required>
-        {% if usb_available %}<button class="btn primary" type="button" data-usb="A">从 USB 导入手机 A</button>{% endif %}
+        {% if usb_available %}<button class="btn primary" type="button" data-usb="A">从 USB 导入主机位</button>{% endif %}
         <button class="btn secondary" type="button" data-browse="folder_a">选已有文件夹</button>
       </div>
     </div>
     <div>
-      <label for="folder_b">手机 B 原片目录</label>
+      <label for="folder_b">相对机位原片目录</label>
       <div class="picker-row">
         <input id="folder_b" name="folder_b" required>
-        {% if usb_available %}<button class="btn primary" type="button" data-usb="B">从 USB 导入手机 B</button>{% endif %}
+        {% if usb_available %}<button class="btn primary" type="button" data-usb="B">从 USB 导入相对机位</button>{% endif %}
         <button class="btn secondary" type="button" data-browse="folder_b">选已有文件夹</button>
       </div>
     </div>
     <details>
-      <summary>有废弃片或单机漏录时填写</summary>
+      <summary>废弃片被删掉、或某一号只录到一路时才需要填（一般留空）</summary>
       <label for="unused">不采用的实拍序</label>
       <input id="unused" name="unused" placeholder="例如 045、046缺B、047">
-      <p>两台都录到的中间废弃片可以自动跳过。最后录了但不用的片段，或只录到一路的片段，在这里填写。缺 B 表示手机 B 没有留下原片。</p>
+      <p>一般<strong>留空就行</strong>：清单里没有任何一行采用的实拍序，就是废弃或试录的号，工具会自己跳过——这些片还留在原片目录里也好、已经被删掉也好，都不用管。只有<strong>某一号只录到一路</strong>（另一台手机没留下原片）时才需要在这里写明，例如 <code>046缺B</code> 表示相对机位那台没录到 46 号。</p>
     </details>
     <div class="controls">
       <div>
-        <label for="front_a">正面／背对屏幕时，手机 A 的机位</label>
-        <select id="front_a" name="front_a" required><option value="">请选择</option><option>C0</option><option>C180</option></select>
+        <label for="front_a">「正面／背对屏幕」那组：主机位拍的是</label>
+        <select id="front_a" name="front_a" required><option value="">请选择</option><option value="C0">C0（正对屏幕）</option><option value="C180">C180（背对屏幕）</option></select>
       </div>
       <div>
-        <label for="side_a">侧面时，手机 A 的机位</label>
+        <label for="side_a">「侧面」那组：同一台手机拍的是</label>
         <select id="side_a" name="side_a" required><option value="">请选择</option><option>C90</option><option>C270</option></select>
       </div>
       <button id="preview" class="btn primary">预览匹配</button>
     </div>
+    <p>只填主机位这一台的两个角度，另一台的机位自动配好（C0↔C180、C90↔C270）。拿不准就看原片：画面里人正对镜头的那台，拍的就是 C0。</p>
   </form>
   <p id="status" role="status" aria-live="polite"></p>
   <section id="previewPanel" class="batch-preview" hidden>

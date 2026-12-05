@@ -142,8 +142,10 @@ form.addEventListener("submit", async event => {
     const skipped = result.rows.filter(row => row.skipped).length;
     get("confirmed").checked = false;
     renderPreviewRows();
-    status.textContent = `被试 ${result.subject}。手机 A：${result.file_counts[0]} 条，手机 B：${result.file_counts[1]} 条。可命名 ${ready} 条，需核对 ${issues} 条，未采用 ${skipped} 条。` +
-      (result.order_match ? "" : ` 按已填实拍序应有 A ${result.expected_counts[0]} 条、B ${result.expected_counts[1]} 条。可检查漏录和废弃片，或逐行指定原片及缺录机位。`);
+    status.textContent = `被试 ${result.subject}。主机位：${result.file_counts[0]} 条，相对机位：${result.file_counts[1]} 条。可命名 ${ready} 条，需核对 ${issues} 条，未采用 ${skipped} 条。` +
+      (result.order_match ? "" : ` 按已填实拍序应有 主机位 ${result.expected_counts[0]} 条、相对机位 ${result.expected_counts[1]} 条。可检查漏录和废弃片，或逐行指定原片及缺录机位。`) +
+      (result.auto_discarded && result.auto_discarded.length
+        ? ` 已按清单自动跳过 ${result.auto_discarded.length} 个没被任何一行采用的实拍序，不用手填。` : "");
     get("previewPanel").hidden = false;
     updateApply();
   } catch (error) {
@@ -230,7 +232,7 @@ if (usbDialog) {
     button.addEventListener("click", () => {
       slot = button.dataset.usb;
       checked.clear();
-      get("usbTitle").textContent = "从 USB 导入手机 " + slot;
+      get("usbTitle").textContent = "从 USB 导入" + (slot === "A" ? "主机位" : "相对机位");
       usbStatus.textContent = "";
       get("usbSelection").hidden = true;
       updateSelection();
@@ -286,8 +288,8 @@ if (usbDialog) {
       const target = get("folder_" + slot.toLowerCase());
       target.value = imported.folder;
       target.dispatchEvent(new Event("input", {bubbles: true}));
-      status.textContent = `手机 ${slot} 已导入 ${imported.count} 条。` +
-        (slot === "A" ? "可以拔下这台，接手机 B。" : "请选择机位并预览匹配。");
+      status.textContent = `${slot === "A" ? "主机位" : "相对机位"}已导入 ${imported.count} 条。` +
+        (slot === "A" ? "可以拔下这台，接相对机位那台。" : "请选择机位并预览匹配。");
       usbDialog.close();
     } catch (error) {
       usbStatus.textContent = error.message;

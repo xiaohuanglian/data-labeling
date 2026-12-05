@@ -146,12 +146,12 @@ def unused_takes(text: str) -> dict[int, str]:
 
 def rename_preview(data, folder_a, folder_b, front_a, side_a, *, prepare_playback=True, unused="", overrides=None):
     if front_a not in {"C0", "C180"} or side_a not in {"C90", "C270"}:
-        raise ValueError("请确认手机 A 在两种机位组的位置")
+        raise ValueError("请确认主机位在两种机位组里拍的是哪个角度")
     if not folder_a or not folder_b:
-        raise ValueError("请填写两台手机的原片目录")
+        raise ValueError("请填写主机位和相对机位两台手机的原片目录")
     a, b = Path(folder_a).expanduser().resolve(), Path(folder_b).expanduser().resolve()
     if a == b:
-        raise ValueError("两台手机需使用两个不同目录")
+        raise ValueError("主机位和相对机位需使用两个不同目录")
     subject, rows = read_checklist(data)
     catalog = read_label_catalog(data)
     overrides = overrides or {}
@@ -173,10 +173,22 @@ def rename_preview(data, folder_a, folder_b, front_a, side_a, *, prepare_playbac
             phone, _, filename = locator.partition("/")
             if phone in {"A", "B"} and filename.casefold() in by_name["AB".index(phone)]:
                 adopted_missing[takes[0]] = "B" if phone == "A" else "A"
+    def build_timelines(missing):
+        return [[take for take in range(1, last + 1) if device not in missing.get(take, "")]
+                for device in "AB"]
+
     missing_by_take = {**adopted_missing, **discarded}
-    timelines = [[take for take in range(1, last + 1) if device not in missing_by_take.get(take, "")]
-                 for device in "AB"]
+    timelines = build_timelines(missing_by_take)
     lengths_match = all(len(timeline) == len(stream) for timeline, stream in zip(timelines, streams))
+    # 清单里没有任何一行采用的实拍序，就是现场废弃或试录的号。废弃片一旦从原片目录里删掉，
+    # 按这些号把时间线收紧就能重新对上，不用人工在页面上填「不采用的实拍序」。
+    auto_discarded: list = []
+    if not lengths_match:
+        gaps = [take for take in range(1, last + 1) if take not in counts]
+        if gaps:
+            retry = build_timelines({**missing_by_take, **{take: "AB" for take in gaps}})
+            if all(len(timeline) == len(stream) for timeline, stream in zip(retry, streams)):
+                timelines, lengths_match, auto_discarded = retry, True, gaps
     by_take = [dict(zip(timeline, stream)) for timeline, stream in zip(timelines, streams)]
     shared_takes = by_take[0].keys() & by_take[1].keys()
     differences = [by_take[0][take][1] - by_take[1][take][1] for take in shared_takes
@@ -339,7 +351,7 @@ def rename_preview(data, folder_a, folder_b, front_a, side_a, *, prepare_playbac
     return {"subject": subject, "rows": result, "order_match": positional,
             "inventory": [[{"name": path.name, "recorded_at": recorded_at(stamp)}
                            for path, stamp in stream] for stream in streams],
-            "discarded": discarded,
+            "discarded": discarded, "auto_discarded": auto_discarded,
             "file_counts": [len(stream) for stream in streams], "last_take": last,
             "expected_counts": [len(timeline) for timeline in timelines],
             "prepare_playback": prepare_playback}
@@ -366,7 +378,7 @@ def export_batch(plan, destination: str) -> Path:
         metadata = {}
         with (output / "命名记录.csv").open("w", encoding="utf-8-sig", newline="") as log:
             writer = csv.writer(log)
-            writer.writerow(["实拍序", "机位", "原片路径", "命名文件", "计划序", "Excel行", "来源手机", "拍摄时间（UTC）"])
+            writer.writerow(["实拍序", "机位", "原片路径", "命名文件", "计划序", "Excel行", "来源机位", "拍摄时间（UTC）"])
             for row in plan["rows"]:
                 for record in row["files"]:
                     target = output / record["folder"] / record["new"]
@@ -379,7 +391,9 @@ def export_batch(plan, destination: str) -> Path:
                     else:
                         shutil.copy2(record["src"], target)
                     writer.writerow([record["take"], record["camera"], record["src"], target.relative_to(output),
-                                     row["plan"], row["excel_row"], record["source_phone"], record["recorded_at"]])
+                                     row["plan"], row["excel_row"],
+                                     "主机位" if record["source_phone"] == "A" else "相对机位",
+                                     record["recorded_at"]])
                     metadata[target.stem.rsplit("_", 1)[0].casefold()] = {
                         **{name: row[name] for name in ("excel_row", "plan", "action", "label", "condition",
                                                         "kind", "orientation", "severity", "side", "primary_camera",
