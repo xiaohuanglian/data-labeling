@@ -264,7 +264,7 @@ if (usbDialog) {
       const dates = [...new Set(videos.map(video => video.date.slice(0, 10)).filter(Boolean))].sort().reverse();
       usbDate.replaceChildren(new Option("全部日期", ""), ...dates.map(date => new Option(date, date)));
       usbStatus.textContent = videos.length ? `${phone}，共 ${videos.length} 条。请勾选本次拍摄的原片。`
-        : "没有找到视频。如果视频只保存在拍摄 App 内，请先导出到相册。";
+        : "没有找到视频。先在资源管理器里点开「Apple iPhone → Internal Storage → DCIM」：看不到视频就是电脑还没拿到手机内容（解锁后重新插线、弹「信任」时点信任，或装 Apple Devices）；看得到视频则是视频还只存在拍摄 App 里，请先导出到相册。";
       if (videos.length && dates.length === 0) {
         usbStatus.textContent += " 这台手机读不出拍摄日期：可以按文件名和大小挑，或直接点「勾选当前显示的全部视频」。";
       }

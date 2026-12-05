@@ -106,9 +106,13 @@
     <p id="usbStatus" role="status"></p>
     <details>
       <summary>Windows 找不到手机？</summary>
-      请先解锁并重新插线。第一次连接可先安装
-      <a href="https://apps.microsoft.com/detail/9np83lwlpz9k" target="_blank" rel="noopener">Apple Devices</a>。
-      若视频只保存在拍摄 App 内，请先导出到 iPhone 相册。
+      <ol>
+        <li>先<strong>解锁 iPhone 再插线</strong>。弹「要信任此电脑吗」时点「信任」。<strong>从来不弹</strong>信任提示：去 iPhone 的 设置 → 通用 → 传输或还原 iPhone → 还原 → <strong>还原位置与隐私</strong>，然后拔线重插。</li>
+        <li>换一根<strong>能传数据</strong>的线（很多附赠线只能充电），直插机箱上的 USB 口，别用扩展坞或 HUB；换一个口再试。</li>
+        <li>装一次 <a href="https://apps.microsoft.com/detail/9np83lwlpz9k" target="_blank" rel="noopener">Apple Devices</a>（微软商店，免费），装完重启电脑再插。</li>
+        <li>自检一下：打开「此电脑」，看有没有 <strong>Apple iPhone</strong>，能不能点进 <em>Internal Storage → DCIM</em> 看到视频。看不到＝电脑还没拿到手机内容，按上面第 1–3 条处理；看得到却仍然读不到，请把截图发给开发同事。</li>
+        <li>都不行就绕路：用 iPhone 的「文件」App 把视频存进 U 盘（需要转接头），或者在别的电脑上导好再拷过来，工具页点「选已有文件夹」选那个目录。视频只存在拍摄 App 内时，先导出到 iPhone 相册。</li>
+      </ol>
     </details>
     <div id="usbSelection" hidden>
       <label for="usbDate">显示日期</label><select id="usbDate"></select>
