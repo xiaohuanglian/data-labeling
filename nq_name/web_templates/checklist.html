@@ -56,23 +56,26 @@
       <p>一般<strong>留空就行</strong>：清单里没有任何一行采用的实拍序，就是废弃或试录的号，工具会自己跳过——这些片还留在原片目录里也好、已经被删掉也好，都不用管。只有<strong>某一号只录到一路</strong>（另一台手机没留下原片）时才需要在这里写明，例如 <code>046缺B</code> 表示相对机位那台没录到 46 号。</p>
     </details>
     <div class="controls">
+      <div>
+        <label for="side_a">这一场拍摄，主机位那台手机拍「侧面」那组时代表哪个机位？</label>
+        <select id="side_a" name="side_a">
+          <option value="C90">90°（另一台自动记 270°）</option>
+          <option value="C270">270°（另一台自动记 90°）</option>
+        </select>
+        <p>「正面／背对屏幕」那组固定按 <strong>0°</strong> 记录（另一台 180°）。同一场里只有一种摆法，换一场可能要改成另一个 —— 选错了，在下面预览的「新文件名」一列能直接看出来。</p>
+      </div>
       <button id="preview" class="btn primary">预览匹配</button>
     </div>
-    <p>机位工具已经配好了：<strong>主机位</strong>拍「正面／背对屏幕」那组是 <strong>C0</strong>（0°），拍「侧面」那组是 <strong>C90</strong>（90°）；另一台自动记 C180 / C270。现场摆法没换过，这里不用管。</p>
     <details>
-      <summary>摆法换了？点开改这两个机位</summary>
+      <summary>「正面／背对」那组不是 0°？点开改</summary>
       <div class="controls">
         <div>
           <label for="front_a">主机位拍「正面／背对屏幕」那组时的机位</label>
           <select id="front_a" name="front_a"><option value="C0">C0（0°：正对受试者）</option><option value="C180">C180（180°：受试者背后）</option></select>
         </div>
-        <div>
-          <label for="side_a">主机位拍「侧面」那组时的机位</label>
-          <select id="side_a" name="side_a"><option value="C90">C90（90°：侧面）</option><option value="C270">C270（270°：另一侧）</option></select>
-        </div>
       </div>
     </details>
-    <p>主机位＝「正面／背对屏幕」那组里正对受试者的那台，相对机位＝站在它对面那台（机位自动配对：C0↔C180、C90↔C270）。</p>
+    <p>主机位＝「正面／背对屏幕」那组里正对屏幕的那台，相对机位＝站在它对面那台（机位自动配对：0°↔180°、90°↔270°）。</p>
   </form>
   <p id="status" role="status" aria-live="polite"></p>
   <section id="previewPanel" class="batch-preview" hidden>
