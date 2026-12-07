@@ -243,10 +243,6 @@ def rename_preview(data, folder_a, folder_b, front_a, side_a, *, prepare_playbac
                               in_window, len(differences), PAIR_WINDOW_SECONDS))
     result = []
     claimants = defaultdict(list)
-    sides_by_action = defaultdict(set)
-    for row in rows:
-        if row["实拍序"] and row["实拍侧"] in {"L", "R"} and row.get("状态", "已核对") == "已核对":
-            sides_by_action[row["视频命名"].split("_")[0]].add(row["实拍侧"])
     for row, takes in zip(rows, takes_by_row):
         action = re.match(r"(A\d{2})\s+([^\r\n]+)", row["动作范式"])
         key = re.fullmatch(r"(A\d{2})_(E\d{2})", row["视频命名"])
@@ -282,10 +278,6 @@ def rename_preview(data, folder_a, folder_b, front_a, side_a, *, prepare_playbac
             entry["issue"] = "实拍侧与动作范式不符"
         elif catalog and key.groups() not in catalog:
             entry["issue"] = "动作码与标签未列在「动作与标签」"
-        elif len(sides_by_action[action[1]]) > 1:
-            # 现场同一范式的各条件偶尔确实会换边（A18 的 E00 用右腿、E01/E02 用左腿）：
-            # 照清单记下的侧别出名字，只提醒复核，不再拦下这一行。
-            entry["warning"] = "同一动作各条件的实拍侧不一致，请核对清单"
         if entry["issue"]:
             continue
         for number in takes:

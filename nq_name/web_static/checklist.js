@@ -58,7 +58,7 @@ function renderPreviewRows() {
         [row.severity, row.condition].filter(Boolean).join(" · ")],
       row.files.map(file => `${file.camera} · ${file.source_phone}/${file.original}
 ${dateLabel(file.recorded_at)}`),
-      row.files.map(file => file.new), row.issue || row.skipped || row.warning || "待确认",
+      row.files.map(file => file.new), row.issue || row.skipped || row.warning || "可命名",
     ];
     for (const value of values) {
       const cell = tr.insertCell();
