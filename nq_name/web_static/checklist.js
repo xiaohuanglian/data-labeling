@@ -118,10 +118,12 @@ for (const button of document.querySelectorAll("[data-browse]")) {
 function updateApply() {
   const button = get("apply");
   button.disabled = !(token && ready && get("confirmed").checked);
+  const rehearsalButton = get("rehearsal");
+  if (rehearsalButton) rehearsalButton.disabled = !(token && ready);
   const hint = get("applyHint");
   if (hint) {
     hint.textContent = !button.disabled
-      ? "好了，可以点「整理成数据集」：采用的视频改名成 mp4 放进「已重命名」，其余原片原样搬进「未采用」。原片会搬走，不再留副本。"
+      ? "好了，可以点「整理成数据集」：采用的视频改名成 mp4 放进「已重命名」，其余原片原样搬进「未采用」。原片会搬走，不再留副本。第一次在这台机器上跑真数据，建议先点「试运行」真转 2 个视频，看行不行。"
       : !token ? "先点上面的「预览匹配」；预览完再把下面这个框勾上，按钮才会亮。"
         : !ready ? "这一批没有可命名的行，先照预览里的红字提示核对清单和原片。"
           : "勾上下面这个框（已核对预览中的动作、侧别和机位），按钮才会亮。";
@@ -198,6 +200,31 @@ function reportOrganizeSpend(result) {
   outputFolder = result.named;
   get("outputActions").hidden = false;
 }
+
+get("rehearsal").addEventListener("click", async () => {
+  const destination = get("destination").value;
+  if (!destination) {
+    status.textContent = "先在「更改数据集文件夹」里填上数据集文件夹，再点试运行。";
+    get("destination").scrollIntoView({block: "center"});
+    return;
+  }
+  if (!confirm(`试运行：真转 2 个视频到 ${destination} 里，验完就把临时文件删掉。原片一个都不动。继续？`)) return;
+  get("rehearsal").disabled = true;
+  status.textContent = "正在试运行（真转码，可能要几秒到几十秒）……";
+  try {
+    const result = await post("rehearsal", {token, destination}, true);
+    const detail = result.samples.map(sample =>
+      `${sample.name} ${humanSize(sample.source_bytes)}→${humanSize(sample.output_bytes)}，${sample.seconds} 秒`).join("；");
+    status.textContent = `试运行通过：真转了 ${result.samples.length} 个视频、全部能播（${detail}）。`
+      + `原片一个没动、临时文件已清理、磁盘还剩 ${humanSize(result.free_bytes)}。`
+      + `这台机器能转码、能写盘、能读回 —— 可以点「整理成数据集」了。`;
+  } catch (error) {
+    status.textContent = `试运行失败：${error.message} 原片一个没动，先别点整理，把这段提示发给开发。`;
+  } finally {
+    get("rehearsal").disabled = false;
+    status.scrollIntoView({block: "center"});
+  }
+});
 
 get("resume").addEventListener("click", async () => {
   const destination = get("destination").value;

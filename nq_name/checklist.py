@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import zipfile
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -432,6 +433,42 @@ def _dataset_bytes(folder: Path) -> int:
     return total
 
 
+def rehearsal(plan, destination: str, limit: int = 2) -> dict:
+    """彩排：真转几个视频，验证这台机器能读、能转、能写、能校验出来 —— 原片一个都不动。
+
+    临时文件建在数据集文件夹里面（同一块盘，才验得到真实的写盘与空间），转完立刻删掉。
+    用途：第一次在现场跑真数据之前，用它证明"这台机器能干这活"，而不是拿 300 条原片去赌。
+    """
+    root = Path(destination).expanduser().resolve()
+    if not destination or not root.is_dir():
+        raise ValueError("请选择已存在的数据集文件夹（试运行的临时文件建在它里面，转完就删）")
+    records = [record for row in plan["rows"] for record in row["files"]]
+    if not records:
+        raise ValueError("没有可以整理的原片：先点「预览匹配」")
+    sample = []
+    for phone in ("A", "B"):
+        sample.extend([record for record in records if record["source_phone"] == phone][:limit])
+    folder = Path(tempfile.mkdtemp(prefix=".试运行-", dir=root))
+    results = []
+    try:
+        for record in sample:
+            source = Path(record["src"])
+            target = folder / record["new"]
+            started = time.monotonic()
+            export_playable(source, target)
+            _verify_playable(target)
+            results.append({
+                "name": record["new"], "original": source.name,
+                "phone": "主机位" if record["source_phone"] == "A" else "相对机位",
+                "source_bytes": record["size"], "output_bytes": target.stat().st_size,
+                "seconds": round(time.monotonic() - started, 1),
+            })
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return {"subject": plan["subject"], "samples": results,
+            "free_bytes": shutil.disk_usage(root).free, "cleaned": not folder.exists()}
+
+
 def _prepare_dataset(plan, destination: str) -> dict:
     """把预览结果整理成可执行的清单：每个原片 → 目标文件名；顺便做完所有前置校验。"""
     root = Path(destination).expanduser().resolve()
@@ -445,6 +482,12 @@ def _prepare_dataset(plan, destination: str) -> dict:
             previous = {}
         if not previous.get("finished"):
             raise ValueError("这个文件夹里有一次没做完的整理，先点「继续整理」把它做完，或换一个空文件夹。")
+    blocked = [row for row in plan["rows"] if row["issue"]]
+    if blocked:
+        first = "、".join(str(row["excel_row"]) for row in blocked[:6])
+        raise ValueError("还有 %d 行没配上原片（Excel 第 %s 行%s），先在预览里按红字提示处理再重新预览，"
+                         "或把这些实拍序写进「不采用的实拍序」。" % (
+                             len(blocked), first, "…" if len(blocked) > 6 else ""))
     records = [record for row in plan["rows"] for record in row["files"]]
     if not records:
         raise ValueError("没有可以整理的原片")

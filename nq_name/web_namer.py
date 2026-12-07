@@ -46,7 +46,7 @@ from nq_name.schema import (
     parse_stem,
     schema_payload,
 )
-from nq_name.checklist import MISSING_SOURCE, organize_dataset, rename_preview, resume_dataset
+from nq_name.checklist import MISSING_SOURCE, organize_dataset, rename_preview, rehearsal, resume_dataset
 from nq_name.rotate_media import (
     css_degrees_from_ccw,
     export_with_display_rotation,
@@ -501,6 +501,21 @@ def checklist_resume():
                     "named_count": result["named_count"], "unused_count": result["unused_count"],
                     "written_bytes": result["written_bytes"], "peak_extra_bytes": result["peak_extra_bytes"],
                     "net_bytes": result["net_bytes"]})
+
+
+@app.post("/api/checklist/rehearsal")
+def checklist_rehearsal():
+    """现场第一次跑真数据之前先彩排：真转 2 个视频并校验，原片一个都不动。"""
+    data = request.get_json() or {}
+    with _batch_lock:
+        plan = _batch.get(data.get("token"), None)
+    if plan is None:
+        return jsonify({"error": "先点「预览匹配」，再点「试运行」"}), 400
+    try:
+        result = rehearsal(plan, clean_user_path(data.get("destination", "")))
+    except (ValueError, OSError, RuntimeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify(result)
 
 
 @app.post("/api/checklist/open-output")
