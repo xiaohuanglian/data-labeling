@@ -116,7 +116,16 @@ for (const button of document.querySelectorAll("[data-browse]")) {
 }
 
 function updateApply() {
-  get("apply").disabled = !(token && ready && get("confirmed").checked);
+  const button = get("apply");
+  button.disabled = !(token && ready && get("confirmed").checked);
+  const hint = get("applyHint");
+  if (hint) {
+    hint.textContent = !button.disabled
+      ? "好了，可以点「一键生成命名副本」。原片不会动。"
+      : !token ? "先点上面的「预览匹配」；预览完再把下面这个框勾上，按钮才会亮。"
+        : !ready ? "这一批没有可命名的行，先照预览里的红字提示核对清单和原片。"
+          : "勾上下面这个框（已核对预览中的动作、侧别和机位），按钮才会亮。";
+  }
 }
 
 form.addEventListener("input", event => {
@@ -159,6 +168,7 @@ form.addEventListener("submit", async event => {
     updateApply();
   } catch (error) {
     status.textContent = error.message;
+    status.scrollIntoView({block: "center"});
   } finally {
     get("preview").disabled = false;
   }
@@ -169,17 +179,29 @@ get("apply").addEventListener("click", async () => {
   const issues = previewResult.rows.filter(row => row.issue).length;
   if (issues && !confirm(`还有 ${issues} 条需要核对。只导出当前可命名的 ${ready} 条，并在清单核对 CSV 里保留问题记录？`)) return;
   get("apply").disabled = true;
-  status.textContent = "正在生成命名副本。视频较多时可能需要几分钟…";
+  const total = previewResult.rows.reduce((count, row) => count + row.files.length, 0);
+  const started = Date.now();
+  const tick = () => {
+    const seconds = Math.round((Date.now() - started) / 1000);
+    status.textContent = `正在生成命名副本：${total} 个视频，已等 ${seconds} 秒。第一次要转码，可能要几分钟，别关这个页面。`;
+  };
+  tick();
+  const timer = setInterval(tick, 1000);
+  let done = false;
   try {
     const result = await post("apply", {token, destination: get("destination").value}, true);
     status.textContent = `已生成命名副本和命名记录：${result.output}`;
     outputFolder = result.output;
     get("outputActions").hidden = false;
+    done = true;
   } catch (error) {
     status.textContent = error.message;
+    status.scrollIntoView({block: "center"});
   } finally {
+    clearInterval(timer);
     token = "";
     updateApply();
+    if (done && get("applyHint")) get("applyHint").textContent = "已导出完成，原片没动。";
   }
 });
 
