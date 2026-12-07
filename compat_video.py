@@ -227,48 +227,139 @@ def _remux(src: Path, dst: Path, timestamp_args: list[str], *, browser_audio=Fal
 X264_PRESET = "ultrafast"
 X264_CRF = "18"
 
+# 显卡编码：能用的机器上比 CPU 快好几倍。只做"试得通就用"——探测一次，
+# 之后任何一步出问题就整场退回 CPU，绝不因为显卡抽风把活干坏（每条成品还要整段校验过才删原片）。
+HARDWARE_CANDIDATES = {
+    # 顺序 = 优先试哪个：N 卡 → Intel → A 卡 → Windows 自带
+    "win32": [
+        ("h264_nvenc", ["-preset", "p5", "-tune", "hq"]),
+        ("h264_qsv", ["-preset", "medium"]),
+        ("h264_amf", ["-quality", "quality"]),
+        ("h264_mf", []),
+    ],
+    "darwin": [("h264_videotoolbox", ["-allow_sw", "0"])],
+}.get(sys.platform, [])
+HARDWARE_BITRATE_FACTOR = 1.4        # H.264 效率低于 HEVC，按源码率给 1.4 倍余量
+HARDWARE_MIN_BITRATE = 20_000_000
+HARDWARE_MAX_BITRATE = 45_000_000    # 别把成品撑得比原片大太多（现场磁盘有限）
+_hardware = {"probed": False, "encoder": "", "params": []}
+
+
+def _target_bitrate(source: Path) -> str:
+    seconds = media_duration(source)
+    if not seconds:
+        return "%dM" % (HARDWARE_MIN_BITRATE // 1_000_000)
+    bits = source.stat().st_size * 8 / seconds
+    wanted = min(max(bits * HARDWARE_BITRATE_FACTOR, HARDWARE_MIN_BITRATE), HARDWARE_MAX_BITRATE)
+    return "%dM" % max(2, round(wanted / 1_000_000))
+
+
+def _probe_hardware() -> tuple[str, list[str]]:
+    """试一次「这台机器能不能真出片子」，结果记下来整场复用。
+
+    编码器名字在 ffmpeg 里存在 ≠ 这台机器能用（缺驱动、显卡被占、编码器不支持）。
+    所以真跑一小段、真编码一遍，能跑通才用它。
+    """
+    if _hardware["probed"]:
+        return _hardware["encoder"], list(_hardware["params"])
+    _hardware["probed"] = True
+    for name, extra in HARDWARE_CANDIDATES:
+        folder = Path(tempfile.mkdtemp(prefix=".encode-probe-"))
+        try:
+            _run_ffmpeg(
+                [get_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error",
+                 "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-t", "1",
+                 "-c:v", name, *extra, "-b:v", "3M", "-pix_fmt", "yuv420p", "-f", "null", "-"],
+                folder,
+            )
+        except RuntimeError:
+            continue
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        _hardware["encoder"], _hardware["params"] = name, list(extra)
+        return name, list(extra)
+    return "", []
+
+
+def using_hardware() -> bool:
+    return bool(_hardware["encoder"])
+
+
+def disable_hardware() -> None:
+    """这次没成：整场退回 CPU，不再试。"""
+    _hardware.update(probed=True, encoder="", params=[])
+
+
+def reset_hardware() -> None:
+    _hardware.update(probed=False, encoder="", params=[])
+
+
+def encode_mode() -> str:
+    """给页面/记录用的一行说明：这一场实际用哪条路编码。"""
+    name = _hardware["encoder"]
+    if name:
+        return "显卡编码（%s）" % name
+    if not HARDWARE_CANDIDATES:
+        return "CPU 编码（libx264 %s）" % X264_PRESET
+    return "CPU 编码（libx264 %s；这台机器没有可用的显卡编码）" % X264_PRESET
+
+
+def _transcode_args(src: Path, dst: Path, timestamp_args: list[str],
+                    codec: list[str]) -> list[str]:
+    return [
+        get_ffmpeg(),
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        src.name,
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a?",
+        # 保留拍摄时间等原始元数据：排顺序要靠它，丢了就排不回来了。
+        "-map_metadata",
+        "0",
+        *timestamp_args,
+        "-c:v",
+        *codec,
+        "-pix_fmt",
+        "yuv420p",
+        "-profile:v",
+        "high",
+        "-tag:v",
+        "avc1",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "160k",
+        "-movflags",
+        "+faststart+use_metadata_tags",
+        "-f",
+        "mp4",
+        dst.name,
+    ]
+
 
 def _transcode(src: Path, dst: Path, timestamp_args: list[str]) -> None:
     # 默认会按拍摄方向把画面转正，Windows 播放器不用再认旋转标记。
+    name, extra = _probe_hardware()
+    if name:
+        try:
+            _run_ffmpeg(
+                _transcode_args(src, dst, timestamp_args,
+                                [name, *extra, "-b:v", _target_bitrate(src)]),
+                src.parent,
+            )
+            return
+        except RuntimeError:
+            # 显卡这条路这次没跑起来：整场退回 CPU，半成品清掉，不让它污染结果。
+            disable_hardware()
+            _unlink_quietly(dst)
     _run_ffmpeg(
-        [
-            get_ffmpeg(),
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            src.name,
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a?",
-            # 保留拍摄时间等原始元数据：排顺序要靠它，丢了就排不回来了。
-            "-map_metadata",
-            "0",
-            *timestamp_args,
-            "-c:v",
-            "libx264",
-            "-preset",
-            X264_PRESET,
-            "-crf",
-            X264_CRF,
-            "-pix_fmt",
-            "yuv420p",
-            "-profile:v",
-            "high",
-            "-tag:v",
-            "avc1",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "160k",
-            "-movflags",
-            "+faststart+use_metadata_tags",
-            "-f",
-            "mp4",
-            dst.name,
-        ],
+        _transcode_args(src, dst, timestamp_args,
+                        ["libx264", "-preset", X264_PRESET, "-crf", X264_CRF]),
         src.parent,
     )
 

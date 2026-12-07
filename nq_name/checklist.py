@@ -18,6 +18,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from capture_time import capture_epoch
+import compat_video
 from compat_video import export_playable, get_ffmpeg, media_duration
 from nq_name.schema import normalize_subject, parse_stem
 
@@ -416,6 +417,20 @@ def _verify_playable(path: Path) -> None:
         raise RuntimeError(f"{path.name} 转出来读不完整：{(result.stderr or result.stdout or '').strip()[-200:]}")
 
 
+def _export_checked(source: Path, target: Path) -> None:
+    """转码 + 整段校验。显卡那条路这次没成（驱动抽风、显存不够）就整场退回 CPU 再转一遍。"""
+    try:
+        export_playable(source, target)
+        _verify_playable(target)
+    except Exception:
+        if not compat_video.using_hardware():
+            raise
+        compat_video.disable_hardware()
+        target.unlink(missing_ok=True)
+        export_playable(source, target)
+        _verify_playable(target)
+
+
 def _write_progress(root: Path, progress: dict) -> None:
     temp = root / (DATASET_PROGRESS + ".tmp")
     temp.write_text(json.dumps(progress, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -479,8 +494,7 @@ def rehearsal(plan, destination: str, limit: int = 2) -> dict:
             source = Path(record["src"])
             target = folder / record["new"]
             started = time.monotonic()
-            export_playable(source, target)
-            _verify_playable(target)
+            _export_checked(source, target)
             results.append({
                 "name": record["new"], "original": source.name,
                 "phone": "主机位" if record["source_phone"] == "A" else "相对机位",
@@ -493,6 +507,7 @@ def rehearsal(plan, destination: str, limit: int = 2) -> dict:
     lines = ["试运行记录",
              "时间：" + time.strftime("%Y-%m-%d %H:%M:%S"),
              "清单被试：" + str(plan["subject"]),
+             "编码方式：" + compat_video.encode_mode(),
              "样本（真转码，原片一个都没动）——「处理用时」是转码+校验这条片子花的时间，不是片子本身的时长："]
     for item in results:
         length = "，时长 %.1f 秒" % item["duration"] if item.get("duration") else ""
@@ -509,6 +524,7 @@ def rehearsal(plan, destination: str, limit: int = 2) -> dict:
     except OSError:
         record = None
     return {"subject": plan["subject"], "samples": results,
+            "encode": compat_video.encode_mode(),
             "record": str(record) if record is not None else "",
             "free_bytes": shutil.disk_usage(root).free, "cleaned": not folder.exists()}
 
@@ -648,10 +664,10 @@ def _run_dataset(root: Path, named_dir: Path, unused_dir: Path, playback: bool, 
                 if primary.exists():
                     primary.unlink()
                 if playback:
-                    export_playable(src, primary)
+                    _export_checked(src, primary)
                 else:
                     shutil.copy2(src, primary)
-                _verify_playable(primary)
+                    _verify_playable(primary)
                 size = primary.stat().st_size
                 stats["written"] += size
                 stats["live"] += size
