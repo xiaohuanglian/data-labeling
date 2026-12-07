@@ -25,6 +25,10 @@ FORM_HEADERS = {"计划序", "组别 / 机位", "动作范式", "视频命名", 
 VIDEO_EXTENSIONS = {".mov", ".mp4", ".m4v", ".avi", ".mkv", ".webm"}
 CAMERA_PAIRS = {"C0": "C180", "C180": "C0", "C90": "C270", "C270": "C90"}
 CAMERA_CODE = re.compile(r"C(?:270|180|90|0)\b")
+# 判定"这两个目录是不是同一场录的"时用中位数 ± 这个窗口。两台手机手动开录，同一号差个十几秒
+# 很常见，所以不能要求时间差极差 ≤ 2 秒 —— 那会把正常的一整场判成"对不上"。
+PAIR_WINDOW_SECONDS = 60
+PHONE_NAMES = ("主机位", "相对机位")
 
 
 BATCH_MANIFEST = "标注批次.json"
@@ -193,14 +197,50 @@ def rename_preview(data, folder_a, folder_b, front_a, side_a, *, prepare_playbac
     shared_takes = by_take[0].keys() & by_take[1].keys()
     differences = [by_take[0][take][1] - by_take[1][take][1] for take in shared_takes
                    if by_take[0][take][1] is not None and by_take[1][take][1] is not None]
-    # Allow ordinary phone-clock differences while rejecting folders from separate sessions.
-    timed_pair = (
-        bool(differences) and len(differences) == len(shared_takes)
-        and max(differences) - min(differences) <= 2 and max(map(abs, differences)) <= 300
-    )
-    positional = lengths_match and timed_pair and all(
-        all(timestamp is not None for _, timestamp in stream)
-        and len({timestamp for _, timestamp in stream}) == len(stream) for stream in streams)
+    # 同一号的两条片子，拍摄时间差应该都差不多（人手上差几秒到十几秒都正常）。只要求绝大多数号
+    # 的时间差落在中位数 ± PAIR_WINDOW_SECONDS 内，据此把"同一场"和"两个不相干的目录"分开。
+    median_difference = sorted(differences)[len(differences) // 2] if differences else 0
+    offset_spread = max(differences) - min(differences) if differences else 0
+    in_window = sum(1 for value in differences
+                    if abs(value - median_difference) <= PAIR_WINDOW_SECONDS)
+    timed_pair = (bool(differences) and len(differences) == len(shared_takes)
+                  and abs(median_difference) <= 600
+                  and in_window >= max(1, int(0.9 * len(differences))))
+    untimed = [[path for path, timestamp in stream if timestamp is None] for stream in streams]
+    repeated_times = [len(stream) - len({timestamp for _, timestamp in stream}) for stream in streams]
+    positional = lengths_match and timed_pair and not any(untimed) and not any(repeated_times)
+    # 对不上时给出能照着做的原因，不只是一句"对应不明确"。
+    pair_reason = ""
+    if not positional:
+        if not lengths_match:
+            pair_reason = ("两路的条数对不上：主机位 %d 条、相对机位 %d 条，按清单应当各 %d / %d 条。"
+                           "先确认两个目录都选全、没选反；某一路只有一台手机录到的号，"
+                           "在「不采用的实拍序」里写「序号缺A」或「序号缺B」（两台都没录到写「序号缺AB」）。"
+                           % (len(streams[0]), len(streams[1]), len(timelines[0]), len(timelines[1])))
+        elif any(untimed):
+            detail = "；".join(
+                "%s有 %d 个：%s%s" % (PHONE_NAMES[index], len(items),
+                                    "、".join(path.name for path in items[:5]),
+                                    "…" if len(items) > 5 else "")
+                for index, items in enumerate(untimed) if items)
+            pair_reason = ("有原片读不到拍摄时间，排不了先后 —— %s。iPhone 原片自带拍摄时间；"
+                           "这些片子如果是别的工具转码或导出过的，时间可能已经丢了："
+                           "换回原始 .MOV 原片，或先用首页「iPhone 转码」过一遍再导入。" % detail)
+        elif any(repeated_times):
+            pair_reason = ("有原片的拍摄时间完全相同、分不出先后（主机位 %d 个、相对机位 %d 个重复）。"
+                           "多半是这些片子被转码或导出过，拍摄时间只剩到秒。"
+                           % (repeated_times[0], repeated_times[1]))
+        elif not differences:
+            pair_reason = "两路没有任何一号都读到拍摄时间，请确认这两个目录是同一场录的。"
+        elif abs(median_difference) > 600:
+            pair_reason = ("两台手机的拍摄时间差约 %.0f 分钟，不像同一场录的（或某台手机的时间被调过），"
+                           "工具不敢按顺序配。" % (abs(median_difference) / 60))
+        else:
+            pair_reason = ("两台手机同一号的拍摄时间差忽大忽小：典型 %+.0f 秒，范围 %+.0f ~ %+.0f 秒"
+                           "（只有 %d/%d 个号落在 ±%d 秒内）。先确认这两路确实是同一场、同一组人拍的；"
+                           "确实是一场的，把混进来的号写进「不采用的实拍序」，或逐行用「指定原片」配。"
+                           % (median_difference, min(differences), max(differences),
+                              in_window, len(differences), PAIR_WINDOW_SECONDS))
     result = []
     claimants = defaultdict(list)
     sides_by_action = defaultdict(set)
@@ -349,6 +389,7 @@ def rename_preview(data, folder_a, folder_b, front_a, side_a, *, prepare_playbac
             row["files"] = []
             row["issue"] = "同一条原片重复使用或目标文件名重复"
     return {"subject": subject, "rows": result, "order_match": positional,
+            "pair_reason": pair_reason,
             "inventory": [[{"name": path.name, "recorded_at": recorded_at(stamp)}
                            for path, stamp in stream] for stream in streams],
             "discarded": discarded, "auto_discarded": auto_discarded,

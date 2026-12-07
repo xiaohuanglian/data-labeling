@@ -152,7 +152,7 @@ form.addEventListener("submit", async event => {
     get("confirmed").checked = false;
     renderPreviewRows();
     status.textContent = `被试 ${result.subject}。主机位：${result.file_counts[0]} 条，相对机位：${result.file_counts[1]} 条。可命名 ${ready} 条，需核对 ${issues} 条，未采用 ${skipped} 条。` +
-      (result.order_match ? "" : ` 按已填实拍序应有 主机位 ${result.expected_counts[0]} 条、相对机位 ${result.expected_counts[1]} 条。可检查漏录和废弃片，或逐行指定原片及缺录机位。`) +
+      (result.order_match ? "" : ` ${result.pair_reason || ""} 按已填实拍序应有 主机位 ${result.expected_counts[0]} 条、相对机位 ${result.expected_counts[1]} 条。`) +
       (result.auto_discarded && result.auto_discarded.length
         ? ` 已按清单自动跳过 ${result.auto_discarded.length} 个没被任何一行采用的实拍序，不用手填。` : "");
     get("previewPanel").hidden = false;
