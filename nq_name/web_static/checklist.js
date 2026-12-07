@@ -121,7 +121,7 @@ function updateApply() {
   const hint = get("applyHint");
   if (hint) {
     hint.textContent = !button.disabled
-      ? "好了，可以点「一键生成命名副本」。原片不会动。"
+      ? "好了，可以点「整理成数据集」：采用的视频改名成 mp4 放进「已重命名」，其余原片原样搬进「未采用」。原片会搬走，不再留副本。"
       : !token ? "先点上面的「预览匹配」；预览完再把下面这个框勾上，按钮才会亮。"
         : !ready ? "这一批没有可命名的行，先照预览里的红字提示核对清单和原片。"
           : "勾上下面这个框（已核对预览中的动作、侧别和机位），按钮才会亮。";
@@ -177,21 +177,23 @@ form.addEventListener("submit", async event => {
 get("apply").addEventListener("click", async () => {
   if (!token || !get("confirmed").checked) return;
   const issues = previewResult.rows.filter(row => row.issue).length;
-  if (issues && !confirm(`还有 ${issues} 条需要核对。只导出当前可命名的 ${ready} 条，并在清单核对 CSV 里保留问题记录？`)) return;
-  get("apply").disabled = true;
   const total = previewResult.rows.reduce((count, row) => count + row.files.length, 0);
+  const message = `会就地整理 ${total} 个视频：采用的改名成 mp4 放进「已重命名」，其余原片原样搬进「未采用」。原片会被搬走、不再保留副本。`
+    + (issues ? ` 还有 ${issues} 条需要核对，这次只整理能命名的 ${ready} 条。` : "");
+  if (!confirm(message + " 继续？")) return;
+  get("apply").disabled = true;
   const started = Date.now();
   const tick = () => {
     const seconds = Math.round((Date.now() - started) / 1000);
-    status.textContent = `正在生成命名副本：${total} 个视频，已等 ${seconds} 秒。第一次要转码，可能要几分钟，别关这个页面。`;
+    status.textContent = `正在整理成数据集：${total} 个视频，已等 ${seconds} 秒。要转码，可能要几分钟，这一步结束前别关页面。`;
   };
   tick();
   const timer = setInterval(tick, 1000);
   let done = false;
   try {
     const result = await post("apply", {token, destination: get("destination").value}, true);
-    status.textContent = `已生成命名副本和命名记录：${result.output}`;
-    outputFolder = result.output;
+    status.textContent = `已整理好：采用 ${result.named_count} 个（在「已重命名」），未采用 ${result.unused_count} 个（在「未采用」）。数据集文件夹：${result.output}`;
+    outputFolder = result.named;
     get("outputActions").hidden = false;
     done = true;
   } catch (error) {
@@ -201,7 +203,7 @@ get("apply").addEventListener("click", async () => {
     clearInterval(timer);
     token = "";
     updateApply();
-    if (done && get("applyHint")) get("applyHint").textContent = "已导出完成，原片没动。";
+    if (done && get("applyHint")) get("applyHint").textContent = "已整理完成。";
   }
 });
 

@@ -86,18 +86,18 @@
     </table>
     <div class="card">
       <details>
-        <summary>更改输出位置（默认保存到「文档 → 动作采集标注 → 命名结果」）</summary>
-        <label for="destination">命名副本输出目录</label>
+        <summary>更改数据集文件夹（默认建到「文档 → 动作采集标注 → &lt;被试编号&gt;-数据集」）</summary>
+        <label for="destination">数据集文件夹（里面自动分「已重命名」和「未采用」）</label>
         <div class="picker-row"><input id="destination"><button class="btn secondary" type="button" data-browse="destination">浏览</button></div>
       </details>
       <label><input id="confirmed" type="checkbox"> 已核对预览中的动作、侧别和机位</label>
       <p id="applyHint" class="hint"></p>
-      <button id="apply" class="btn primary" disabled>一键生成命名副本</button>
+      <button id="apply" class="btn primary" disabled>整理成数据集（就地改名）</button>
     </div>
   </section>
   <section id="outputActions" class="card" hidden>
     <button id="startLabel" class="btn primary" type="button">开始标注这批视频</button>
-    <button id="openOutput" class="btn secondary" type="button">打开命名副本文件夹</button>
+    <button id="openOutput" class="btn secondary" type="button">打开数据集文件夹</button>
   </section>
   <dialog id="matchDialog">
     <form id="matchForm">

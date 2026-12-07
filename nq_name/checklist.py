@@ -382,7 +382,7 @@ def rename_preview(data, folder_a, folder_b, front_a, side_a, *, prepare_playbac
             row["issue"] = "同一条原片重复使用或目标文件名重复"
     return {"subject": subject, "rows": result, "order_match": positional,
             "pair_reason": pair_reason,
-            "inventory": [[{"name": path.name, "recorded_at": recorded_at(stamp)}
+            "inventory": [[{"name": path.name, "src": str(path), "recorded_at": recorded_at(stamp)}
                            for path, stamp in stream] for stream in streams],
             "discarded": discarded, "auto_discarded": auto_discarded,
             "file_counts": [len(stream) for stream in streams], "last_take": last,
@@ -394,57 +394,102 @@ def recorded_at(stamp):
     return datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="milliseconds") if stamp is not None else ""
 
 
-def export_batch(plan, destination: str) -> Path:
+DATASET_NAMED = "已重命名"
+DATASET_UNUSED = "未采用"
+DATASET_LOG = "整理记录.csv"
+
+
+def organize_dataset(plan, destination: str) -> dict:
+    """就地整理成数据集：采用的原片改名后放进「已重命名」，其余原片原样搬进「未采用」。
+
+    先把新文件全部生成并校验通过，最后一步才删原片 —— 中途失败不会丢东西。
+    """
     root = Path(destination).expanduser().resolve()
     if not destination or not root.is_dir():
-        raise ValueError("请选择已存在的输出目录")
-    files = [record for row in plan["rows"] for record in row["files"]]
-    if not files:
-        raise ValueError("没有可以批量命名的原片")
-    for record in files:
+        raise ValueError("请选择已存在的数据集文件夹")
+    records = [record for row in plan["rows"] for record in row["files"]]
+    if not records:
+        raise ValueError("没有可以整理的原片")
+    for record in records:
         src = Path(record["src"])
         stat = src.stat()
         if (stat.st_size, stat.st_mtime_ns) != (record["size"], record["mtime"]):
             raise ValueError(f"原片已变化，请重新预览：{src.name}")
-    output = Path(tempfile.mkdtemp(prefix=plan["subject"] + "-命名-", dir=root))
+    used = {str(Path(record["src"]).resolve()) for record in records}
+    unused = [(("主机位", "相对机位")[index], Path(item["src"]))
+              for index, stream in enumerate(plan["inventory"]) for item in stream
+              if str(Path(item["src"]).resolve()) not in used]
+    named_dir, unused_dir = root / DATASET_NAMED, root / DATASET_UNUSED
+    named_dir.mkdir(exist_ok=True)
+    unused_dir.mkdir(exist_ok=True)
+    planned = [(record, named_dir / record["new"]) for record in records]
+    for _, target in planned:
+        if target.exists():
+            raise ValueError(f"「{DATASET_NAMED}」里已经有 {target.name}，请换一个空文件夹，或先把旧的那份移走。")
+    taken = {path.name.casefold() for path in unused_dir.iterdir()}
+    moves = []
+    for phone, src in unused:
+        name = src.name if src.name.casefold() not in taken else f"{phone}_{src.name}"
+        stem, suffix, index = Path(name).stem, Path(name).suffix, 2
+        while name.casefold() in taken:
+            name, index = f"{stem}-{index}{suffix}", index + 1
+        taken.add(name.casefold())
+        moves.append((phone, src, unused_dir / name))
+    written = []
     try:
-        metadata = {}
-        with (output / "命名记录.csv").open("w", encoding="utf-8-sig", newline="") as log:
-            writer = csv.writer(log)
-            writer.writerow(["实拍序", "机位", "原片路径", "命名文件", "计划序", "Excel行", "来源机位", "拍摄时间（UTC）"])
-            for row in plan["rows"]:
-                for record in row["files"]:
-                    target = output / record["folder"] / record["new"]
-                    target.parent.mkdir(exist_ok=True)
-                    if plan.get("prepare_playback"):
-                        try:
-                            export_playable(Path(record["src"]), target)
-                        except (OSError, RuntimeError) as exc:
-                            raise RuntimeError(f"实拍序 {record['take']:03d} 的 {record['original']} 无法生成播放副本：{exc}") from exc
-                    else:
-                        shutil.copy2(record["src"], target)
-                    writer.writerow([record["take"], record["camera"], record["src"], target.relative_to(output),
-                                     row["plan"], row["excel_row"],
-                                     "主机位" if record["source_phone"] == "A" else "相对机位",
-                                     record["recorded_at"]])
-                    metadata[target.stem.rsplit("_", 1)[0].casefold()] = {
-                        **{name: row[name] for name in ("excel_row", "plan", "action", "label", "condition",
-                                                        "kind", "orientation", "severity", "side", "primary_camera",
-                                                        "natural_event", "cameras", "warning")},
-                        "take": record["take"], "version": record["version"],
-                    }
-        (output / BATCH_MANIFEST).write_text(json.dumps({"version": 1, "takes": metadata}, ensure_ascii=False, indent=2),
-                                            encoding="utf-8")
-        with (output / "清单核对.csv").open("w", encoding="utf-8-sig", newline="") as log:
-            writer = csv.writer(log)
-            writer.writerow(["Excel行", "计划序", "实拍序", "动作标签", "实拍侧", "结果", "备注"])
-            for row in plan["rows"]:
-                writer.writerow([row["excel_row"], row["plan"],
-                                 ",".join(str(take) for take in row["takes"]), row["label"], row["side"],
-                                 row["issue"] or row["skipped"] or row["warning"] or "已命名", row["notes"]])
-            for take, missing in sorted(plan["discarded"].items()):
-                writer.writerow(["", "", take, "", "", "不采用", f"缺{missing}" if missing else ""])
+        for record, target in planned:
+            if plan.get("prepare_playback"):
+                try:
+                    export_playable(Path(record["src"]), target)
+                except (OSError, RuntimeError) as exc:
+                    raise RuntimeError(f"实拍序 {record['take']:03d} 的 {record['original']} 转换失败：{exc}") from exc
+            else:
+                shutil.copy2(record["src"], target)
+            if not target.is_file() or not target.stat().st_size:
+                raise RuntimeError(f"生成的 {target.name} 是空文件，已中止")
+            written.append(target)
     except Exception:
-        shutil.rmtree(output)
+        for target in written:
+            target.unlink(missing_ok=True)
         raise
-    return output
+    for record, _ in planned:
+        src = Path(record["src"])
+        if src.exists():
+            src.unlink()
+    for _, src, target in moves:
+        shutil.move(str(src), str(target))
+    metadata = {}
+    for row in plan["rows"]:
+        for record in row["files"]:
+            metadata[(named_dir / record["new"]).stem.rsplit("_", 1)[0].casefold()] = {
+                **{name: row[name] for name in ("excel_row", "plan", "action", "label", "condition",
+                                                "kind", "orientation", "severity", "side", "primary_camera",
+                                                "natural_event", "cameras", "warning")},
+                "take": record["take"], "version": record["version"],
+            }
+    (named_dir / BATCH_MANIFEST).write_text(
+        json.dumps({"version": 1, "takes": metadata}, ensure_ascii=False, indent=2), encoding="utf-8")
+    with (root / DATASET_LOG).open("w", encoding="utf-8-sig", newline="") as log:
+        writer = csv.writer(log)
+        writer.writerow(["归属", "原片路径", "原文件名", "现在的位置", "实拍序", "机位",
+                         "来源机位", "Excel行", "拍摄时间（UTC）"])
+        for row in plan["rows"]:
+            for record in row["files"]:
+                writer.writerow([DATASET_NAMED, record["src"], record["original"],
+                                 str((named_dir / record["new"]).relative_to(root)), record["take"],
+                                 record["camera"], "主机位" if record["source_phone"] == "A" else "相对机位",
+                                 row["excel_row"], record["recorded_at"]])
+        for phone, src, target in moves:
+            writer.writerow([DATASET_UNUSED, str(src), src.name,
+                             str(target.relative_to(root)), "", "", phone, "", ""])
+    with (root / "清单核对.csv").open("w", encoding="utf-8-sig", newline="") as log:
+        writer = csv.writer(log)
+        writer.writerow(["Excel行", "计划序", "实拍序", "动作标签", "实拍侧", "结果", "备注"])
+        for row in plan["rows"]:
+            writer.writerow([row["excel_row"], row["plan"],
+                             ",".join(str(take) for take in row["takes"]), row["label"], row["side"],
+                             row["issue"] or row["skipped"] or row["warning"] or "已命名", row["notes"]])
+        for take, missing in sorted(plan["discarded"].items()):
+            writer.writerow(["", "", take, "", "", "不采用", f"缺{missing}" if missing else ""])
+    return {"root": root, "named": named_dir, "unused": unused_dir, "log": root / DATASET_LOG,
+            "named_count": len(planned), "unused_count": len(moves)}

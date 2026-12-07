@@ -46,7 +46,7 @@ from nq_name.schema import (
     parse_stem,
     schema_payload,
 )
-from nq_name.checklist import MISSING_SOURCE, export_batch, rename_preview
+from nq_name.checklist import MISSING_SOURCE, organize_dataset, rename_preview
 from nq_name.rotate_media import (
     css_degrees_from_ccw,
     export_with_display_rotation,
@@ -470,14 +470,16 @@ def checklist_apply():
     try:
         destination = clean_user_path(data.get("destination", ""))
         if not destination:
-            default = Path.home() / "Documents" / "动作采集标注" / "命名结果"
+            default = Path.home() / "Documents" / "动作采集标注" / (plan["subject"] + "-数据集")
             default.mkdir(parents=True, exist_ok=True)
             destination = str(default)
-        path = export_batch(plan, destination)
+        result = organize_dataset(plan, destination)
     except (ValueError, OSError, RuntimeError) as exc:
         return jsonify({"error": str(exc)}), 400
-    _last_output["path"] = str(path)
-    return jsonify({"output": str(path)})
+    _last_output["path"] = str(result["named"])
+    return jsonify({"output": str(result["root"]), "named": str(result["named"]),
+                    "unused": str(result["unused"]), "log": str(result["log"]),
+                    "named_count": result["named_count"], "unused_count": result["unused_count"]})
 
 
 @app.post("/api/checklist/open-output")
