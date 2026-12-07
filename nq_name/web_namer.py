@@ -46,7 +46,7 @@ from nq_name.schema import (
     parse_stem,
     schema_payload,
 )
-from nq_name.checklist import MISSING_SOURCE, organize_dataset, rename_preview
+from nq_name.checklist import MISSING_SOURCE, organize_dataset, rename_preview, resume_dataset
 from nq_name.rotate_media import (
     css_degrees_from_ccw,
     export_with_display_rotation,
@@ -479,7 +479,28 @@ def checklist_apply():
     _last_output["path"] = str(result["named"])
     return jsonify({"output": str(result["root"]), "named": str(result["named"]),
                     "unused": str(result["unused"]), "log": str(result["log"]),
-                    "named_count": result["named_count"], "unused_count": result["unused_count"]})
+                    "named_count": result["named_count"], "unused_count": result["unused_count"],
+                    "written_bytes": result["written_bytes"], "peak_extra_bytes": result["peak_extra_bytes"],
+                    "net_bytes": result["net_bytes"]})
+
+
+@app.post("/api/checklist/resume")
+def checklist_resume():
+    """接着做上次没做完的整理（进度记在数据集文件夹里的「整理进度.json」）。"""
+    data = request.get_json() or {}
+    try:
+        destination = clean_user_path(data.get("destination", ""))
+        if not destination:
+            raise ValueError("先在「更改数据集文件夹」里填上上次那个文件夹")
+        result = resume_dataset(destination)
+    except (ValueError, OSError, RuntimeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    _last_output["path"] = str(result["named"])
+    return jsonify({"output": str(result["root"]), "named": str(result["named"]),
+                    "unused": str(result["unused"]), "log": str(result["log"]),
+                    "named_count": result["named_count"], "unused_count": result["unused_count"],
+                    "written_bytes": result["written_bytes"], "peak_extra_bytes": result["peak_extra_bytes"],
+                    "net_bytes": result["net_bytes"]})
 
 
 @app.post("/api/checklist/open-output")

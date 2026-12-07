@@ -4,9 +4,11 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import posixpath
 import re
 import shutil
+import subprocess
 import tempfile
 import zipfile
 from collections import Counter, defaultdict
@@ -15,7 +17,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from capture_time import capture_epoch
-from compat_video import export_playable
+from compat_video import export_playable, get_ffmpeg
 from nq_name.schema import normalize_subject, parse_stem
 
 NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -397,99 +399,253 @@ def recorded_at(stamp):
 DATASET_NAMED = "已重命名"
 DATASET_UNUSED = "未采用"
 DATASET_LOG = "整理记录.csv"
+DATASET_PROGRESS = "整理进度.json"
+DATASET_CHECKLIST = "清单核对.csv"
+SPACE_MARGIN = 300 * 1024 * 1024
 
 
-def organize_dataset(plan, destination: str) -> dict:
-    """就地整理成数据集：采用的原片改名后放进「已重命名」，其余原片原样搬进「未采用」。
+def _verify_playable(path: Path) -> None:
+    """转完立刻验一遍：文件在、不为空、整段能读下来 —— 不通过就不许删原片。"""
+    if not path.is_file() or path.stat().st_size < 1000:
+        raise RuntimeError(f"{path.name} 生成后是空的")
+    result = subprocess.run(
+        [get_ffmpeg(), "-v", "error", "-i", str(path), "-map", "0", "-c", "copy", "-f", "null", "-"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if result.returncode != 0:
+        raise RuntimeError(f"{path.name} 转出来读不完整：{(result.stderr or result.stdout or '').strip()[-200:]}")
 
-    先把新文件全部生成并校验通过，最后一步才删原片 —— 中途失败不会丢东西。
-    """
+
+def _write_progress(root: Path, progress: dict) -> None:
+    temp = root / (DATASET_PROGRESS + ".tmp")
+    temp.write_text(json.dumps(progress, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp.replace(root / DATASET_PROGRESS)
+
+
+def _dataset_bytes(folder: Path) -> int:
+    """「已重命名」里真实占多少字节：同一个 inode 只算一次（多标签的硬链接不重复计）。"""
+    seen, total = set(), 0
+    for path in folder.glob("*.mp4"):
+        stat = path.stat()
+        if stat.st_ino not in seen:
+            seen.add(stat.st_ino)
+            total += stat.st_size
+    return total
+
+
+def _prepare_dataset(plan, destination: str) -> dict:
+    """把预览结果整理成可执行的清单：每个原片 → 目标文件名；顺便做完所有前置校验。"""
     root = Path(destination).expanduser().resolve()
     if not destination or not root.is_dir():
         raise ValueError("请选择已存在的数据集文件夹")
+    progress_file = root / DATASET_PROGRESS
+    if progress_file.is_file():
+        try:
+            previous = json.loads(progress_file.read_text(encoding="utf-8"))
+        except ValueError:
+            previous = {}
+        if not previous.get("finished"):
+            raise ValueError("这个文件夹里有一次没做完的整理，先点「继续整理」把它做完，或换一个空文件夹。")
     records = [record for row in plan["rows"] for record in row["files"]]
     if not records:
         raise ValueError("没有可以整理的原片")
     for record in records:
         src = Path(record["src"])
+        if not src.is_file():
+            raise ValueError(f"原片不在了，请重新预览：{src}")
         stat = src.stat()
         if (stat.st_size, stat.st_mtime_ns) != (record["size"], record["mtime"]):
             raise ValueError(f"原片已变化，请重新预览：{src.name}")
-    used = {str(Path(record["src"]).resolve()) for record in records}
-    unused = [(("主机位", "相对机位")[index], Path(item["src"]))
-              for index, stream in enumerate(plan["inventory"]) for item in stream
-              if str(Path(item["src"]).resolve()) not in used]
     named_dir, unused_dir = root / DATASET_NAMED, root / DATASET_UNUSED
-    named_dir.mkdir(exist_ok=True)
-    unused_dir.mkdir(exist_ok=True)
-    planned = [(record, named_dir / record["new"]) for record in records]
-    for _, target in planned:
-        if target.exists():
-            raise ValueError(f"「{DATASET_NAMED}」里已经有 {target.name}，请换一个空文件夹，或先把旧的那份移走。")
-    taken = {path.name.casefold() for path in unused_dir.iterdir()}
-    moves = []
-    for phone, src in unused:
-        name = src.name if src.name.casefold() not in taken else f"{phone}_{src.name}"
-        stem, suffix, index = Path(name).stem, Path(name).suffix, 2
-        while name.casefold() in taken:
-            name, index = f"{stem}-{index}{suffix}", index + 1
-        taken.add(name.casefold())
-        moves.append((phone, src, unused_dir / name))
-    written = []
-    try:
-        for record, target in planned:
-            if plan.get("prepare_playback"):
-                try:
-                    export_playable(Path(record["src"]), target)
-                except (OSError, RuntimeError) as exc:
-                    raise RuntimeError(f"实拍序 {record['take']:03d} 的 {record['original']} 转换失败：{exc}") from exc
-            else:
-                shutil.copy2(record["src"], target)
-            if not target.is_file() or not target.stat().st_size:
-                raise RuntimeError(f"生成的 {target.name} 是空文件，已中止")
-            written.append(target)
-    except Exception:
-        for target in written:
-            target.unlink(missing_ok=True)
-        raise
-    for record, _ in planned:
-        src = Path(record["src"])
-        if src.exists():
-            src.unlink()
-    for _, src, target in moves:
-        shutil.move(str(src), str(target))
-    metadata = {}
+    taken = {path.name.casefold() for path in unused_dir.iterdir()} if unused_dir.is_dir() else set()
+    used = {str(Path(record["src"]).resolve()) for record in records}
+    named, metadata = [], {}
     for row in plan["rows"]:
         for record in row["files"]:
-            metadata[(named_dir / record["new"]).stem.rsplit("_", 1)[0].casefold()] = {
+            target = named_dir / record["new"]
+            if target.exists():
+                raise ValueError(f"「{DATASET_NAMED}」里已经有 {target.name}，请换一个空文件夹，或先把旧的那份移走。")
+            named.append({"src": str(Path(record["src"]).resolve()), "name": target.name,
+                          "relative": f"{DATASET_NAMED}/{target.name}", "take": record["take"],
+                          "camera": record["camera"], "original": record["original"],
+                          "phone": "主机位" if record["source_phone"] == "A" else "相对机位",
+                          "row": row["excel_row"], "recorded_at": record["recorded_at"],
+                          "size": record["size"]})
+            metadata[target.stem.rsplit("_", 1)[0].casefold()] = {
                 **{name: row[name] for name in ("excel_row", "plan", "action", "label", "condition",
                                                 "kind", "orientation", "severity", "side", "primary_camera",
                                                 "natural_event", "cameras", "warning")},
                 "take": record["take"], "version": record["version"],
             }
-    (named_dir / BATCH_MANIFEST).write_text(
-        json.dumps({"version": 1, "takes": metadata}, ensure_ascii=False, indent=2), encoding="utf-8")
-    with (root / DATASET_LOG).open("w", encoding="utf-8-sig", newline="") as log:
+    unused = []
+    for index, stream in enumerate(plan["inventory"]):
+        phone = ("主机位", "相对机位")[index]
+        for item in stream:
+            if str(Path(item["src"]).resolve()) in used:
+                continue
+            src = Path(item["src"])
+            name = src.name if src.name.casefold() not in taken else f"{phone}_{src.name}"
+            stem, suffix, count = Path(name).stem, Path(name).suffix, 2
+            while name.casefold() in taken:
+                name, count = f"{stem}-{count}{suffix}", count + 1
+            taken.add(name.casefold())
+            unused.append({"src": str(src), "name": name, "relative": f"{DATASET_UNUSED}/{name}",
+                           "phone": phone})
+    return {"root": root, "named_dir": named_dir, "unused_dir": unused_dir, "playback": bool(plan.get("prepare_playback")),
+            "progress": {"version": 1, "finished": False, "subject": plan["subject"],
+                         "playback": bool(plan.get("prepare_playback")), "named": named, "unused": unused,
+                         "metadata": metadata, "done": [], "moved": [],
+                         "rows": [{"excel_row": row["excel_row"], "plan": row["plan"], "takes": row["takes"],
+                                   "label": row["label"], "side": row["side"], "notes": row["notes"],
+                                   "result": row["issue"] or row["skipped"] or row["warning"] or "已命名"}
+                                  for row in plan["rows"]],
+                         "discarded": {str(take): missing for take, missing in plan["discarded"].items()}}}
+
+
+def _append_log(path: Path, rows: list) -> None:
+    fresh = not path.exists()
+    with path.open("a", encoding="utf-8", newline="") as log:
+        if fresh:
+            log.write("\ufeff")
         writer = csv.writer(log)
-        writer.writerow(["归属", "原片路径", "原文件名", "现在的位置", "实拍序", "机位",
-                         "来源机位", "Excel行", "拍摄时间（UTC）"])
-        for row in plan["rows"]:
-            for record in row["files"]:
-                writer.writerow([DATASET_NAMED, record["src"], record["original"],
-                                 str((named_dir / record["new"]).relative_to(root)), record["take"],
-                                 record["camera"], "主机位" if record["source_phone"] == "A" else "相对机位",
-                                 row["excel_row"], record["recorded_at"]])
-        for phone, src, target in moves:
-            writer.writerow([DATASET_UNUSED, str(src), src.name,
-                             str(target.relative_to(root)), "", "", phone, "", ""])
-    with (root / "清单核对.csv").open("w", encoding="utf-8-sig", newline="") as log:
+        if fresh:
+            writer.writerow(["归属", "原片路径", "原文件名", "现在的位置", "实拍序", "机位",
+                             "来源机位", "Excel行", "拍摄时间（UTC）"])
+        writer.writerows(rows)
+
+
+def _run_dataset(root: Path, named_dir: Path, unused_dir: Path, playback: bool, progress: dict) -> dict:
+    """一个视频一个视频地做：转好、验过，才删这一个原片。
+
+    这样任何时刻只多占一个视频的空间（原片直接搬走，不留副本），
+    中途失败会留下「整理进度.json」，点「继续整理」接着做。
+    """
+    named_dir.mkdir(exist_ok=True)
+    unused_dir.mkdir(exist_ok=True)
+    done = set(progress.get("done", []))
+    moved = set(progress.get("moved", []))
+    saved = progress.get("stats") or {}
+    stats = {"written": saved.get("written", 0), "deleted": saved.get("deleted", 0),
+             "live": 0, "peak": saved.get("peak", 0)}
+    todo = [item for item in progress["named"] if item["relative"] not in done]
+    biggest = max((item["size"] for item in todo), default=0)
+    free = shutil.disk_usage(root).free
+    if free < biggest * 3 + SPACE_MARGIN:
+        raise ValueError(f"磁盘剩余空间不足：转换过程中要能放下一个视频（约 {biggest / 1e6:.0f} MB），"
+                         f"现在只剩 {free / 1e9:.1f} GB，先腾地方再点。")
+    groups: dict = {}
+    for item in progress["named"]:
+        groups.setdefault(item["src"], []).append(item)
+    sequence, seen = [], set()
+    for item in progress["named"]:
+        if item["src"] not in seen:
+            seen.add(item["src"])
+            sequence.append(item["src"])
+    total = len(progress["named"])
+    for src_key in sequence:
+        pending = [item for item in groups[src_key] if item["relative"] not in done]
+        if not pending:
+            continue
+        src = Path(src_key)
+        try:
+            if src.is_file():
+                # 每做一条都看一眼剩余空间：不够就停在这条，进度已存，腾出空间点「继续整理」即可。
+                left = shutil.disk_usage(root).free
+                if left < biggest * 2 + SPACE_MARGIN:
+                    raise RuntimeError(
+                        f"磁盘剩余空间不够了（只剩 {left / 1e9:.1f} GB，还要能放下一个视频并留出余量）。"
+                        f"腾出空间后点「继续整理」接着做，已经做好的 {len(done)} 个不会重做。")
+                primary = named_dir / pending[0]["name"]
+                if primary.exists():
+                    primary.unlink()
+                if playback:
+                    export_playable(src, primary)
+                else:
+                    shutil.copy2(src, primary)
+                _verify_playable(primary)
+                size = primary.stat().st_size
+                stats["written"] += size
+                stats["live"] += size
+                stats["peak"] = max(stats["peak"], stats["live"])
+                for other in pending[1:]:
+                    # 同一条原片服务多个条件：第二个名字用硬链接，不额外占空间（所以不计入写出量）。
+                    other_target = named_dir / other["name"]
+                    other_target.unlink(missing_ok=True)
+                    try:
+                        os.link(primary, other_target)
+                    except OSError:
+                        shutil.copy2(primary, other_target)
+                    _verify_playable(other_target)
+                freed = src.stat().st_size
+                src.unlink()          # 到这里才删这一个原片
+                stats["deleted"] += freed
+                stats["live"] -= freed
+            else:
+                broken = [item["relative"] for item in pending if not (named_dir / item["name"]).is_file()]
+                if broken:
+                    raise RuntimeError(f"原片不在了，{broken[0]} 也没生成")
+            _append_log(root / DATASET_LOG, [
+                [DATASET_NAMED, item["src"], item["original"], item["relative"], item["take"],
+                 item["camera"], item["phone"], item["row"], item["recorded_at"]] for item in pending])
+        except Exception as exc:
+            _write_progress(root, {**progress, "done": sorted(done), "stats": stats, "finished": False})
+            raise RuntimeError(
+                f"整理到第 {len(done) + 1}/{total} 个（{pending[0]['original']}）失败：{exc}。"
+                f"已经完成的 {len(done)} 个是好的、原片目录里剩下的没动；修好后点「继续整理」接着做。") from exc
+        done.update(item["relative"] for item in pending)
+        _write_progress(root, {**progress, "done": sorted(done), "stats": stats, "finished": False})
+    for item in progress["unused"]:
+        if item["relative"] in moved:
+            continue
+        src, target = Path(item["src"]), unused_dir / item["name"]
+        if src.exists():
+            shutil.move(str(src), str(target))
+        elif not target.exists():
+            raise RuntimeError(f"这个原片找不到了：{src}")
+        _append_log(root / DATASET_LOG, [[DATASET_UNUSED, item["src"], item["name"],
+                                          item["relative"], "", "", item["phone"], "", ""]])
+        moved.add(item["relative"])
+        _write_progress(root, {**progress, "done": sorted(done), "moved": sorted(moved),
+                               "stats": stats, "finished": False})
+    (named_dir / BATCH_MANIFEST).write_text(
+        json.dumps({"version": 1, "takes": progress["metadata"]}, ensure_ascii=False, indent=2),
+        encoding="utf-8")
+    with (root / DATASET_CHECKLIST).open("w", encoding="utf-8-sig", newline="") as log:
         writer = csv.writer(log)
         writer.writerow(["Excel行", "计划序", "实拍序", "动作标签", "实拍侧", "结果", "备注"])
-        for row in plan["rows"]:
+        for row in progress["rows"]:
             writer.writerow([row["excel_row"], row["plan"],
                              ",".join(str(take) for take in row["takes"]), row["label"], row["side"],
-                             row["issue"] or row["skipped"] or row["warning"] or "已命名", row["notes"]])
-        for take, missing in sorted(plan["discarded"].items()):
+                             row["result"], row["notes"]])
+        for take, missing in sorted(progress["discarded"].items(), key=lambda pair: int(pair[0])):
             writer.writerow(["", "", take, "", "", "不采用", f"缺{missing}" if missing else ""])
+    _write_progress(root, {**progress, "done": sorted(done), "moved": sorted(moved),
+                           "stats": {**stats, "written": _dataset_bytes(named_dir)}, "finished": True})
+    written = _dataset_bytes(named_dir)
     return {"root": root, "named": named_dir, "unused": unused_dir, "log": root / DATASET_LOG,
-            "named_count": len(planned), "unused_count": len(moves)}
+            "named_count": len(progress["named"]), "unused_count": len(progress["unused"]),
+            "written_bytes": written, "peak_extra_bytes": stats["peak"],
+            "net_bytes": written - stats["deleted"]}
+
+
+def organize_dataset(plan, destination: str) -> dict:
+    """就地整理成数据集：采用的视频转成 mp4 放进「已重命名」，其余原片原样搬进「未采用」。
+
+    原片是搬走、不是复制，所以不需要再准备一份空间；哪个视频转好验过，就立刻删哪个原片。
+    """
+    prepared = _prepare_dataset(plan, destination)
+    _write_progress(prepared["root"], prepared["progress"])
+    return _run_dataset(prepared["root"], prepared["named_dir"], prepared["unused_dir"],
+                        prepared["playback"], prepared["progress"])
+
+
+def resume_dataset(destination: str) -> dict:
+    """继续上一次没做完的整理（进度记录在数据集文件夹的「整理进度.json」里）。"""
+    root = Path(destination).expanduser().resolve()
+    progress_file = root / DATASET_PROGRESS
+    if not progress_file.is_file():
+        raise ValueError("这个文件夹里没有没做完的整理")
+    progress = json.loads(progress_file.read_text(encoding="utf-8"))
+    if progress.get("finished"):
+        raise ValueError("这次的整理已经做完了")
+    return _run_dataset(root, root / DATASET_NAMED, root / DATASET_UNUSED,
+                        bool(progress.get("playback", True)), progress)

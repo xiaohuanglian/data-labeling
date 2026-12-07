@@ -174,6 +174,45 @@ form.addEventListener("submit", async event => {
   }
 });
 
+const humanSize = (bytes) => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB"
+  : bytes >= 1e6 ? (bytes / 1e6).toFixed(0) + " MB" : Math.max(1, Math.round(bytes / 1e3)) + " KB";
+
+function reportOrganizeSpend(result) {
+  status.textContent = `已整理好：采用 ${result.named_count} 个（在「已重命名」），未采用 ${result.unused_count} 个（在「未采用」）。`
+    + `过程中最多额外占用 ${humanSize(result.peak_extra_bytes)}（一次只多占一个视频），`
+    + `净${result.net_bytes <= 0 ? "腾出" : "增加"} ${humanSize(Math.abs(result.net_bytes))}。`
+    + `数据集文件夹：${result.output}`;
+  outputFolder = result.named;
+  get("outputActions").hidden = false;
+}
+
+get("resume").addEventListener("click", async () => {
+  const destination = get("destination").value;
+  if (!destination) {
+    status.textContent = "先在「更改数据集文件夹」里填上上次那个文件夹，再点这里继续。";
+    get("destination").scrollIntoView({block: "center"});
+    return;
+  }
+  if (!confirm(`接着整理 ${destination} 里上次没做完的那批？已经做好的不会重做、原片也不会再动。`)) return;
+  get("resume").disabled = true;
+  const started = Date.now();
+  const tick = () => {
+    const seconds = Math.round((Date.now() - started) / 1000);
+    status.textContent = `正在继续整理：已等 ${seconds} 秒。要转码，这一步结束前别关页面。`;
+  };
+  tick();
+  const timer = setInterval(tick, 1000);
+  try {
+    reportOrganizeSpend(await post("resume", {destination}, true));
+  } catch (error) {
+    status.textContent = error.message;
+    status.scrollIntoView({block: "center"});
+  } finally {
+    clearInterval(timer);
+    get("resume").disabled = false;
+  }
+});
+
 get("apply").addEventListener("click", async () => {
   if (!token || !get("confirmed").checked) return;
   const issues = previewResult.rows.filter(row => row.issue).length;
@@ -191,10 +230,7 @@ get("apply").addEventListener("click", async () => {
   const timer = setInterval(tick, 1000);
   let done = false;
   try {
-    const result = await post("apply", {token, destination: get("destination").value}, true);
-    status.textContent = `已整理好：采用 ${result.named_count} 个（在「已重命名」），未采用 ${result.unused_count} 个（在「未采用」）。数据集文件夹：${result.output}`;
-    outputFolder = result.named;
-    get("outputActions").hidden = false;
+    reportOrganizeSpend(await post("apply", {token, destination: get("destination").value}, true));
     done = true;
   } catch (error) {
     status.textContent = error.message;
