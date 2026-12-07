@@ -205,6 +205,21 @@ get("apply").addEventListener("click", async () => {
   }
 });
 
+const openOutput = get("openOutput");
+if (openOutput) {
+  openOutput.addEventListener("click", async () => {
+    try {
+      const response = await fetch("/nq-name/api/checklist/open-output", {method: "POST"});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "打不开文件夹");
+      status.textContent = `命名副本在：${result.output}`;
+    } catch (error) {
+      status.textContent = error.message;
+      status.scrollIntoView({block: "center"});
+    }
+  });
+}
+
 get("startLabel").addEventListener("click", async () => {
   if (!outputFolder) return;
   try {

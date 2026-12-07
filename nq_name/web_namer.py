@@ -19,6 +19,19 @@ from uuid import uuid4
 from flask import Flask, jsonify, render_template, request, send_file
 import usb_import
 
+
+def reveal_path(path: Path) -> None:
+    """在系统文件管理器里打开这个文件或文件夹（Windows / macOS / Linux 通用）。"""
+    if sys.platform == "win32":
+        os.startfile(str(path))  # type: ignore[attr-defined]  # 仅 Windows 有
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+_last_output: dict = {"path": ""}
+
 # 确保常见视频类型能被正确识别（浏览器播放依赖 Content-Type）
 mimetypes.add_type("video/mp4", ".mp4")
 mimetypes.add_type("video/quicktime", ".mov")
@@ -463,7 +476,20 @@ def checklist_apply():
         path = export_batch(plan, destination)
     except (ValueError, OSError, RuntimeError) as exc:
         return jsonify({"error": str(exc)}), 400
+    _last_output["path"] = str(path)
     return jsonify({"output": str(path)})
+
+
+@app.post("/api/checklist/open-output")
+def checklist_open_output():
+    path = str(_last_output.get("path") or "")
+    if not path or not Path(path).is_dir():
+        return jsonify({"error": "还没有生成命名副本，先生成一次。"}), 400
+    try:
+        reveal_path(Path(path))
+    except OSError as exc:
+        return jsonify({"error": "打不开文件夹（%s）。路径是：%s，可以自己复制到资源管理器打开。" % (exc, path)}), 400
+    return jsonify({"output": path})
 
 
 @app.post("/api/checklist/browse")
@@ -579,7 +605,7 @@ def open_native():
         return jsonify({"ok": False, "error": "Forbidden"}), 403
     except FileNotFoundError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 404
-    subprocess.Popen(["open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    reveal_path(path)
     return jsonify({"ok": True, "path": str(path)})
 
 
