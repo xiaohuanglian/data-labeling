@@ -482,13 +482,22 @@ def checklist_apply():
                     "unused": str(result["unused"]), "log": str(result["log"]),
                     "named_count": result["named_count"], "unused_count": result["unused_count"],
                     "written_bytes": result["written_bytes"], "peak_extra_bytes": result["peak_extra_bytes"],
-                    "net_bytes": result["net_bytes"]})
+                    "net_bytes": result["net_bytes"],
+                    "cleaned_bytes": result.get("cleaned_bytes", 0)})
 
 
 @app.post("/api/checklist/resume")
 def checklist_resume():
-    """接着做上次没做完的整理（进度记在数据集文件夹里的「整理进度.json」）。"""
+    """接着做上次没做完的整理（进度记在数据集文件夹里的「整理进度.json」）。
+
+    和「整理」一样要一张刚预览过的票据：这个入口会按进度文件里记的绝对路径删原片，
+    不能只凭一个目录名就能触发。
+    """
     data = request.get_json() or {}
+    with _batch_lock:
+        plan = _batch.get(data.get("token"), None)
+    if plan is None:
+        return jsonify({"error": "先点一次「预览匹配」（票据只在这次预览之后有效），再点「继续整理」"}), 400
     try:
         destination = clean_user_path(data.get("destination", ""))
         if not destination:
@@ -501,7 +510,8 @@ def checklist_resume():
                     "unused": str(result["unused"]), "log": str(result["log"]),
                     "named_count": result["named_count"], "unused_count": result["unused_count"],
                     "written_bytes": result["written_bytes"], "peak_extra_bytes": result["peak_extra_bytes"],
-                    "net_bytes": result["net_bytes"]})
+                    "net_bytes": result["net_bytes"],
+                    "cleaned_bytes": result.get("cleaned_bytes", 0)})
 
 
 @app.post("/api/checklist/rehearsal")

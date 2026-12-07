@@ -86,6 +86,28 @@ def media_duration(path: Path) -> float | None:
     return round(int(hours) * 3600 + int(minutes) * 60 + float(seconds), 1)
 
 
+def media_info(path: Path) -> dict:
+    """时长（秒，不取整）+ 有没有音轨 —— 用来核对成品和原片是不是一路货。
+
+    只看「能不能整段读下来」不够：硬件编码器偶尔会在尾部丢帧、或者 remux 把音轨丢掉，
+    这两种都能通过 `-f null` 那种读一遍的检查，所以要拿时长和音轨比一比。
+    """
+    info = {"duration": None, "audio": False}
+    try:
+        result = subprocess.run([get_ffmpeg(), "-hide_banner", "-i", str(path)],
+                                check=False, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return info
+    text = (result.stderr or "") + (result.stdout or "")
+    match = re.search(r"Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)", text)
+    if match:
+        hours, minutes, seconds = match.groups()
+        info["duration"] = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    info["audio"] = bool(re.search(r"Stream #\d+:\d+.*?: Audio:", text))
+    return info
+
+
 def pick_folder() -> str:
     from pick_path import pick_folder as choose
 
@@ -257,19 +279,34 @@ def _target_bitrate(source: Path) -> str:
 def _probe_hardware() -> tuple[str, list[str]]:
     """试一次「这台机器能不能真出片子」，结果记下来整场复用。
 
-    编码器名字在 ffmpeg 里存在 ≠ 这台机器能用（缺驱动、显卡被占、编码器不支持）。
-    所以真跑一小段、真编码一遍，能跑通才用它。
+    编码器名字在 ffmpeg 里存在 ≠ 这台机器能用：缺驱动、显卡被占、编码器不支持真写 mp4，
+    都可能在正式转码时才炸。所以按正式那套参数（真 mp4、high profile、avc1、aac、faststart）
+    真编一小段，再整段读回来，两关都过才用它。
     """
     if _hardware["probed"]:
         return _hardware["encoder"], list(_hardware["params"])
     _hardware["probed"] = True
     for name, extra in HARDWARE_CANDIDATES:
         folder = Path(tempfile.mkdtemp(prefix=".encode-probe-"))
+        sample = folder / "probe.mp4"
         try:
             _run_ffmpeg(
                 [get_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error",
-                 "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-t", "1",
-                 "-c:v", name, *extra, "-b:v", "3M", "-pix_fmt", "yuv420p", "-f", "null", "-"],
+                 "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30",
+                 "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+                 "-t", "1", "-shortest",
+                 "-map", "0:v:0", "-map", "1:a:0",
+                 "-c:v", name, *extra, "-b:v", "3M",
+                 "-pix_fmt", "yuv420p", "-profile:v", "high", "-tag:v", "avc1",
+                 "-c:a", "aac", "-b:a", "160k",
+                 "-movflags", "+faststart+use_metadata_tags", "-f", "mp4", sample.name],
+                folder,
+            )
+            if not sample.is_file() or sample.stat().st_size < 1000:
+                continue
+            _run_ffmpeg(
+                [get_ffmpeg(), "-v", "error", "-i", sample.name,
+                 "-map", "0", "-c", "copy", "-f", "null", "-"],
                 folder,
             )
         except RuntimeError:
@@ -455,7 +492,10 @@ def export_playable(source: Path, destination: Path) -> None:
 
     codec = video_codec(source)
     if codec in H264_CODECS and source.suffix.lower() == ".mp4":
-        shutil.copy2(source, destination)
+        # 直写最终名的话，中途被打断会留下一个"看着完整"的半成品 —— 先写临时名再原子替换。
+        staged = destination.with_name(".copy-" + destination.name)
+        shutil.copy2(source, staged)
+        staged.replace(destination)
         return
     timestamp = capture_epoch(source)
     metadata = [] if timestamp is None else [

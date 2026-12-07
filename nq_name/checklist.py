@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import zipfile
 from collections import Counter, defaultdict
@@ -404,10 +405,65 @@ DATASET_LOG = "整理记录.csv"
 DATASET_PROGRESS = "整理进度.json"
 DATASET_CHECKLIST = "清单核对.csv"
 SPACE_MARGIN = 300 * 1024 * 1024
+# 成品/原片 的体积比：ultrafast + CRF 18 实测约 2.5 倍，用来估"还要腾多少地"。
+OUTPUT_RATIO = 2.5
+# 强杀/断电会留下这些临时目录，里面是原片的硬链接 —— 不清就等于白占一份视频的空间。
+LEFTOVER_PREFIXES = (".playback-", ".试运行-", ".encode-probe-", ".~compat-src-", ".copy-")
+_running: dict = {}
+_running_lock = threading.Lock()
 
 
-def _verify_playable(path: Path) -> None:
-    """转完立刻验一遍：文件在、不为空、整段能读下来 —— 不通过就不许删原片。"""
+def _acquire_dataset(root: Path) -> None:
+    """同一个数据集同时只许一个整理在跑。
+
+    两个入口（「整理成数据集」和「继续整理」）同时干一个文件夹会互相删对方的成品，
+    最坏情况是某条原片和它的成品同时消失、不可逆 —— 所以第二个直接拒绝。
+    """
+    key = str(Path(root).resolve())
+    with _running_lock:
+        if key in _running:
+            raise ValueError("这个文件夹里已经有一次整理在跑了（可能是另一个页面、另一个窗口），"
+                             "等它跑完或者停下来之后再试。")
+        _running[key] = time.time()
+
+
+def _release_dataset(root: Path) -> None:
+    with _running_lock:
+        _running.pop(str(Path(root).resolve()), None)
+
+
+def _tree_bytes(path: Path) -> int:
+    if path.is_file():
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    return sum(item.stat().st_size for item in path.rglob("*") if item.is_file())
+
+
+def _clean_leftovers(root: Path) -> int:
+    """清掉上次强杀/断电留下的临时目录：里面是原片的硬链接，不清就等于悄悄白占空间。"""
+    freed = 0
+    for folder in (root, root / DATASET_NAMED, root / DATASET_UNUSED):
+        if not folder.is_dir():
+            continue
+        for path in list(folder.iterdir()):
+            if not path.name.startswith(LEFTOVER_PREFIXES):
+                continue
+            size = _tree_bytes(path)
+            try:
+                shutil.rmtree(path) if path.is_dir() else path.unlink()
+            except OSError:
+                continue
+            freed += size
+    return freed
+
+
+def _verify_playable(path: Path, source: Path | None = None) -> None:
+    """转完立刻验一遍：文件在、不为空、整段能读下来，还要和原片对得上时长与音轨。
+
+    不通过就不许删原片 —— 硬件编码器偶尔会在尾部丢帧，或者把音轨丢掉，这两种都能骗过"读一遍"。
+    """
     if not path.is_file() or path.stat().st_size < 1000:
         raise RuntimeError(f"{path.name} 生成后是空的")
     result = subprocess.run(
@@ -415,20 +471,30 @@ def _verify_playable(path: Path) -> None:
         capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode != 0:
         raise RuntimeError(f"{path.name} 转出来读不完整：{(result.stderr or result.stdout or '').strip()[-200:]}")
+    if source is None:
+        return
+    wanted, got = compat_video.media_info(source), compat_video.media_info(path)
+    if wanted["duration"] and got["duration"]:
+        tolerance = max(0.5, wanted["duration"] * 0.02)
+        if abs(wanted["duration"] - got["duration"]) > tolerance:
+            raise RuntimeError(f"{path.name} 成品 %.1f 秒、原片 %.1f 秒，对不上（转的时候可能丢帧了）"
+                               % (got["duration"], wanted["duration"]))
+    if wanted["audio"] and not got["audio"]:
+        raise RuntimeError(f"{path.name} 把音轨弄丢了（原片有声音）")
 
 
 def _export_checked(source: Path, target: Path) -> None:
     """转码 + 整段校验。显卡那条路这次没成（驱动抽风、显存不够）就整场退回 CPU 再转一遍。"""
     try:
         export_playable(source, target)
-        _verify_playable(target)
+        _verify_playable(target, source)
     except Exception:
         if not compat_video.using_hardware():
             raise
         compat_video.disable_hardware()
         target.unlink(missing_ok=True)
         export_playable(source, target)
-        _verify_playable(target)
+        _verify_playable(target, source)
 
 
 def _write_progress(root: Path, progress: dict) -> None:
@@ -438,10 +504,16 @@ def _write_progress(root: Path, progress: dict) -> None:
 
 
 def _dataset_bytes(folder: Path) -> int:
-    """「已重命名」里真实占多少字节：同一个 inode 只算一次（多标签的硬链接不重复计）。"""
+    """「已重命名」里真实占多少字节：同一个 inode 只算一次（多标签的硬链接不重复计）。
+
+    exFAT / FAT32 / 网络盘没有 inode 概念（st_ino 恒为 0），那种盘上只能每个文件都算。
+    """
     seen, total = set(), 0
     for path in folder.glob("*.mp4"):
         stat = path.stat()
+        if stat.st_ino == 0:
+            total += stat.st_size
+            continue
         if stat.st_ino not in seen:
             seen.add(stat.st_ino)
             total += stat.st_size
@@ -487,6 +559,16 @@ def rehearsal(plan, destination: str, limit: int = 2) -> dict:
     sample = []
     for phone in ("A", "B"):
         sample.extend([record for record in records if record["source_phone"] == phone][:limit])
+    cleaned = _clean_leftovers(root)
+    _acquire_dataset(root)
+    compat_video.reset_hardware()
+    try:
+        return _rehearsal_locked(root, plan, sample, cleaned)
+    finally:
+        _release_dataset(root)
+
+
+def _rehearsal_locked(root: Path, plan, sample: list, cleaned: int) -> dict:
     folder = Path(tempfile.mkdtemp(prefix=".试运行-", dir=root))
     results = []
     try:
@@ -516,15 +598,17 @@ def rehearsal(plan, destination: str, limit: int = 2) -> dict:
                         _size_text(item["output_bytes"]), item["seconds"]))
     lines += ["原片：一个都没动",
               "临时文件：已删除",
-              "数据集文件夹剩余空间：%.1f GB" % (shutil.disk_usage(root).free / 1024 ** 3),
-              "结论：这台机器能读原片、能转码、能写盘、能读回 —— 可以点「整理成数据集」"]
+              "数据集文件夹剩余空间：%.1f GB" % (shutil.disk_usage(root).free / 1024 ** 3)]
+    if cleaned:
+        lines.append("顺手清掉了上次中断留下的临时文件：%.1f MB" % (cleaned / 1024 ** 2))
+    lines.append("结论：这台机器能读原片、能转码、能写盘、能读回 —— 可以点「整理成数据集」")
     record = root / "试运行记录.txt"
     try:
         record.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
     except OSError:
         record = None
     return {"subject": plan["subject"], "samples": results,
-            "encode": compat_video.encode_mode(),
+            "encode": compat_video.encode_mode(), "cleaned_bytes": cleaned,
             "record": str(record) if record is not None else "",
             "free_bytes": shutil.disk_usage(root).free, "cleaned": not folder.exists()}
 
@@ -534,6 +618,7 @@ def _prepare_dataset(plan, destination: str) -> dict:
     root = Path(destination).expanduser().resolve()
     if not destination or not root.is_dir():
         raise ValueError("请选择已存在的数据集文件夹")
+    cleaned = _clean_leftovers(root)
     progress_file = root / DATASET_PROGRESS
     if progress_file.is_file():
         try:
@@ -593,7 +678,7 @@ def _prepare_dataset(plan, destination: str) -> dict:
             taken.add(name.casefold())
             unused.append({"src": str(src), "name": name, "relative": f"{DATASET_UNUSED}/{name}",
                            "phone": phone})
-    return {"root": root, "named_dir": named_dir, "unused_dir": unused_dir, "playback": bool(plan.get("prepare_playback")),
+    return {"cleaned_bytes": cleaned, "root": root, "named_dir": named_dir, "unused_dir": unused_dir, "playback": bool(plan.get("prepare_playback")),
             "progress": {"version": 1, "finished": False, "subject": plan["subject"],
                          "playback": bool(plan.get("prepare_playback")), "named": named, "unused": unused,
                          "metadata": metadata, "done": [], "moved": [],
@@ -631,10 +716,11 @@ def _run_dataset(root: Path, named_dir: Path, unused_dir: Path, playback: bool, 
              "live": 0, "peak": saved.get("peak", 0)}
     todo = [item for item in progress["named"] if item["relative"] not in done]
     biggest = max((item["size"] for item in todo), default=0)
+    ratio = OUTPUT_RATIO
     free = shutil.disk_usage(root).free
-    if free < biggest * 3 + SPACE_MARGIN:
-        raise ValueError(f"磁盘剩余空间不足：转换过程中要能放下一个视频（约 {biggest / 1e6:.0f} MB），"
-                         f"现在只剩 {free / 1e9:.1f} GB，先腾地方再点。")
+    if free < int(biggest * ratio) + SPACE_MARGIN:
+        raise ValueError(f"磁盘剩余空间不足：转换过程中要能放下一个视频（按原片 {biggest / 1e6:.0f} MB、"
+                         f"成品约 {ratio:.1f} 倍估），现在只剩 {free / 1e9:.1f} GB，先腾地方再点。")
     groups: dict = {}
     for item in progress["named"]:
         groups.setdefault(item["src"], []).append(item)
@@ -656,7 +742,7 @@ def _run_dataset(root: Path, named_dir: Path, unused_dir: Path, playback: bool, 
             if src.is_file():
                 # 每做一条都看一眼剩余空间：不够就停在这条，进度已存，腾出空间点「继续整理」即可。
                 left = shutil.disk_usage(root).free
-                if left < biggest * 2 + SPACE_MARGIN:
+                if left < int(biggest * ratio) + SPACE_MARGIN:
                     raise RuntimeError(
                         f"磁盘剩余空间不够了（只剩 {left / 1e9:.1f} GB，还要能放下一个视频并留出余量）。"
                         f"腾出空间后点「继续整理」接着做，已经做好的 {len(done)} 个不会重做。")
@@ -667,7 +753,7 @@ def _run_dataset(root: Path, named_dir: Path, unused_dir: Path, playback: bool, 
                     _export_checked(src, primary)
                 else:
                     shutil.copy2(src, primary)
-                    _verify_playable(primary)
+                    _verify_playable(primary, src)
                 size = primary.stat().st_size
                 stats["written"] += size
                 stats["live"] += size
@@ -680,15 +766,21 @@ def _run_dataset(root: Path, named_dir: Path, unused_dir: Path, playback: bool, 
                         os.link(primary, other_target)
                     except OSError:
                         shutil.copy2(primary, other_target)
-                    _verify_playable(other_target)
+                    _verify_playable(other_target, src)
                 freed = src.stat().st_size
                 src.unlink()          # 到这里才删这一个原片
                 stats["deleted"] += freed
                 stats["live"] -= freed
+                if stats["deleted"]:
+                    # 拿实际做出来的成品/原片比例修正预估，别再用固定倍数去猜剩余空间。
+                    ratio = max(OUTPUT_RATIO, min(4.0, stats["written"] / stats["deleted"] * 1.3))
             else:
                 broken = [item["relative"] for item in pending if not (named_dir / item["name"]).is_file()]
                 if broken:
                     raise RuntimeError(f"原片不在了，{broken[0]} 也没生成")
+            # 先把「这条做完了」落盘，再写记录：反过来的话，正好卡在中间被杀会重复记一行。
+            done.update(item["relative"] for item in pending)
+            _write_progress(root, {**progress, "done": sorted(done), "stats": stats, "finished": False})
             _append_log(root / DATASET_LOG, [
                 [DATASET_NAMED, item["src"], item["original"], item["relative"], item["take"],
                  item["camera"], item["phone"], item["row"], item["recorded_at"]] for item in pending])
@@ -697,21 +789,26 @@ def _run_dataset(root: Path, named_dir: Path, unused_dir: Path, playback: bool, 
             raise RuntimeError(
                 f"整理到第 {len(done) + 1}/{total} 个（{pending[0]['original']}）失败：{exc}。"
                 f"已经完成的 {len(done)} 个是好的、原片目录里剩下的没动；修好后点「继续整理」接着做。") from exc
-        done.update(item["relative"] for item in pending)
-        _write_progress(root, {**progress, "done": sorted(done), "stats": stats, "finished": False})
     for item in progress["unused"]:
         if item["relative"] in moved:
             continue
         src, target = Path(item["src"]), unused_dir / item["name"]
-        if src.exists():
-            shutil.move(str(src), str(target))
-        elif not target.exists():
-            raise RuntimeError(f"这个原片找不到了：{src}")
-        _append_log(root / DATASET_LOG, [[DATASET_UNUSED, item["src"], item["name"],
-                                          item["relative"], "", "", item["phone"], "", ""]])
+        try:
+            if src.exists():
+                shutil.move(str(src), str(target))
+            elif not target.exists():
+                raise RuntimeError(f"这个原片找不到了：{src}")
+        except OSError as exc:
+            _write_progress(root, {**progress, "done": sorted(done), "moved": sorted(moved),
+                                   "stats": stats, "finished": False})
+            raise RuntimeError(
+                f"搬「未采用」的片子时出错（{src.name}）：{exc}。原片还在原地、已经做好的不会重做，"
+                f"腾出空间或关掉占用它的程序后点「继续整理」。") from exc
         moved.add(item["relative"])
         _write_progress(root, {**progress, "done": sorted(done), "moved": sorted(moved),
                                "stats": stats, "finished": False})
+        _append_log(root / DATASET_LOG, [[DATASET_UNUSED, item["src"], item["name"],
+                                          item["relative"], "", "", item["phone"], "", ""]])
     (named_dir / BATCH_MANIFEST).write_text(
         json.dumps({"version": 1, "takes": progress["metadata"]}, ensure_ascii=False, indent=2),
         encoding="utf-8")
@@ -739,9 +836,15 @@ def organize_dataset(plan, destination: str) -> dict:
     原片是搬走、不是复制，所以不需要再准备一份空间；哪个视频转好验过，就立刻删哪个原片。
     """
     prepared = _prepare_dataset(plan, destination)
-    _write_progress(prepared["root"], prepared["progress"])
-    return _run_dataset(prepared["root"], prepared["named_dir"], prepared["unused_dir"],
-                        prepared["playback"], prepared["progress"])
+    _acquire_dataset(prepared["root"])
+    compat_video.reset_hardware()      # 每次整理重新试一次显卡：上一次抽风不该拖累这一场
+    try:
+        _write_progress(prepared["root"], prepared["progress"])
+        result = _run_dataset(prepared["root"], prepared["named_dir"], prepared["unused_dir"],
+                              prepared["playback"], prepared["progress"])
+    finally:
+        _release_dataset(prepared["root"])
+    return {**result, "cleaned_bytes": prepared["cleaned_bytes"]}
 
 
 def resume_dataset(destination: str) -> dict:
@@ -753,5 +856,12 @@ def resume_dataset(destination: str) -> dict:
     progress = json.loads(progress_file.read_text(encoding="utf-8"))
     if progress.get("finished"):
         raise ValueError("这次的整理已经做完了")
-    return _run_dataset(root, root / DATASET_NAMED, root / DATASET_UNUSED,
-                        bool(progress.get("playback", True)), progress)
+    cleaned = _clean_leftovers(root)
+    _acquire_dataset(root)
+    compat_video.reset_hardware()
+    try:
+        result = _run_dataset(root, root / DATASET_NAMED, root / DATASET_UNUSED,
+                              bool(progress.get("playback", True)), progress)
+    finally:
+        _release_dataset(root)
+    return {**result, "cleaned_bytes": cleaned}

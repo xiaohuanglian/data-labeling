@@ -117,16 +117,20 @@ for (const button of document.querySelectorAll("[data-browse]")) {
 
 function updateApply() {
   const button = get("apply");
-  button.disabled = !(token && ready && get("confirmed").checked);
+  const issues = previewResult ? previewResult.rows.filter(row => row.issue).length : 0;
+  const hasDestination = Boolean(get("destination").value.trim());
+  button.disabled = !(token && ready && hasDestination && !issues && get("confirmed").checked);
   const rehearsalButton = get("rehearsal");
-  if (rehearsalButton) rehearsalButton.disabled = !(token && ready);
+  if (rehearsalButton) rehearsalButton.disabled = !(token && ready && hasDestination);
   const hint = get("applyHint");
   if (hint) {
     hint.textContent = !button.disabled
       ? "好了，可以点「整理成数据集」：采用的视频改名成 mp4 放进「已重命名」，其余原片原样搬进「未采用」。原片会搬走，不再留副本。第一次在这台机器上跑真数据，建议先点「试运行」真转 2 个视频，看行不行。"
       : !token ? "先点上面的「预览匹配」；预览完再把下面这个框勾上，按钮才会亮。"
         : !ready ? "这一批没有可命名的行，先照预览里的红字提示核对清单和原片。"
-          : "勾上下面这个框（已核对预览中的动作、侧别和机位），按钮才会亮。";
+          : !hasDestination ? "先在「更改数据集文件夹」里填上数据集文件夹（默认那个就行），按钮才会亮。"
+            : issues ? `还有 ${issues} 条没配上原片：先在预览里按红字处理，或把这些实拍序写进「不采用的实拍序」，再重新预览。`
+              : "勾上下面这个框（已核对预览中的动作、侧别和机位），按钮才会亮。";
   }
 }
 
@@ -196,6 +200,7 @@ function reportOrganizeSpend(result) {
   status.textContent = `已整理好：采用 ${result.named_count} 个（在「已重命名」），未采用 ${result.unused_count} 个（在「未采用」）。`
     + `过程中最多额外占用 ${humanSize(result.peak_extra_bytes)}（一次只多占一个视频），`
     + `净${result.net_bytes <= 0 ? "腾出" : "增加"} ${humanSize(Math.abs(result.net_bytes))}。`
+    + (result.cleaned_bytes ? `顺手清掉了上次中断留下的临时文件 ${humanSize(result.cleaned_bytes)}。` : "")
     + `数据集文件夹：${result.output}`;
   outputFolder = result.named;
   get("outputActions").hidden = false;
@@ -287,7 +292,7 @@ get("resume").addEventListener("click", async () => {
   let done = false;
   startProgressWatch(destination, "正在继续整理");
   try {
-    reportOrganizeSpend(await post("resume", {destination}, true));
+    reportOrganizeSpend(await post("resume", {token, destination}, true));
     done = true;
   } catch (error) {
     status.textContent = error.message;
@@ -300,19 +305,23 @@ get("resume").addEventListener("click", async () => {
 
 get("apply").addEventListener("click", async () => {
   if (!token || !get("confirmed").checked) return;
-  const issues = previewResult.rows.filter(row => row.issue).length;
+  const destination = get("destination").value.trim();
+  if (!destination) {
+    status.textContent = "先在「更改数据集文件夹」里填上数据集文件夹，再点这里。";
+    get("destination").scrollIntoView({block: "center"});
+    return;
+  }
   const total = previewResult.rows.reduce((count, row) => count + row.files.length, 0);
   const message = `会就地整理 ${total} 个视频（采用的原片共 ${humanSize(adoptedBytes(previewResult.rows))}）：`
     + `采用的改名成 mp4 放进「已重命名」，其余原片原样搬进「未采用」。原片会被搬走、不再保留副本；`
-    + `过程中最多只多占一个视频的空间，不会先复制一整份。`
-    + (issues ? ` 还有 ${issues} 条需要核对，这次只整理能命名的 ${ready} 条。` : "");
+    + `过程中最多只多占一个视频的空间，不会先复制一整份。`;
   if (!confirm(message + " 继续？")) return;
   get("apply").disabled = true;
   status.textContent = `正在整理成数据集：${total} 个视频。要转码，可能要几分钟，这一步结束前别关页面。`;
-  startProgressWatch(get("destination").value, "正在整理成数据集");
+  startProgressWatch(destination, "正在整理成数据集");
   let done = false;
   try {
-    reportOrganizeSpend(await post("apply", {token, destination: get("destination").value}, true));
+    reportOrganizeSpend(await post("apply", {token, destination}, true));
     done = true;
   } catch (error) {
     status.textContent = error.message;
