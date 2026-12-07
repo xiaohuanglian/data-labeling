@@ -46,7 +46,8 @@ from nq_name.schema import (
     parse_stem,
     schema_payload,
 )
-from nq_name.checklist import MISSING_SOURCE, organize_dataset, rename_preview, rehearsal, resume_dataset
+from nq_name.checklist import (
+    MISSING_SOURCE, dataset_progress, organize_dataset, rename_preview, rehearsal, resume_dataset)
 from nq_name.rotate_media import (
     css_degrees_from_ccw,
     export_with_display_rotation,
@@ -516,6 +517,18 @@ def checklist_rehearsal():
     except (ValueError, OSError, RuntimeError) as exc:
         return jsonify({"error": str(exc)}), 400
     return jsonify(result)
+
+
+@app.get("/api/checklist/organize-progress")
+def checklist_organize_progress():
+    """整理过程中的进度（页面每秒轮询一次，用来画进度条）。"""
+    destination = clean_user_path(request.args.get("destination", ""))
+    if not destination:
+        return jsonify({"started": False})
+    try:
+        return jsonify(dataset_progress(destination))
+    except (ValueError, OSError):
+        return jsonify({"started": False})
 
 
 @app.post("/api/checklist/open-output")

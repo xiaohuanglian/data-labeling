@@ -20,6 +20,8 @@
     dialog::backdrop { background: #1a2c3688; }
     #usbFiles { max-height: 280px; overflow-y: auto; padding: 8px 0; }
     input[type=checkbox] { width: auto; }
+    .progress-box { margin-top: 12px; display: grid; gap: 6px; }
+    .progress-box progress { width: 100%; height: 18px; }
   </style>
 </head>
 <body>
@@ -95,6 +97,10 @@
       <button id="apply" class="btn primary" disabled>整理成数据集（就地改名）</button>
       <button id="rehearsal" class="btn secondary" type="button" disabled>试运行（真转 2 个视频，不碰原片）</button>
       <button id="resume" class="btn secondary" type="button">继续上次没做完的整理</button>
+      <div id="applyProgressBox" class="progress-box" hidden>
+        <progress id="applyProgress" max="100" value="0"></progress>
+        <span id="applyProgressText" class="hint"></span>
+      </div>
     </div>
   </section>
   <section id="outputActions" class="card" hidden>

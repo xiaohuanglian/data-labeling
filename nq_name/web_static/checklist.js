@@ -201,6 +201,45 @@ function reportOrganizeSpend(result) {
   get("outputActions").hidden = false;
 }
 
+let progressTimer = null;
+let progressStarted = 0;
+
+function startProgressWatch(destination, what) {
+  const box = get("applyProgressBox");
+  const bar = get("applyProgress");
+  const label = get("applyProgressText");
+  box.hidden = false;
+  bar.value = 0;
+  label.textContent = `${what}：正在准备……`;
+  progressStarted = Date.now();
+  const paint = async () => {
+    const seconds = Math.round((Date.now() - progressStarted) / 1000);
+    let line = `${what}：已等 ${seconds} 秒`;
+    try {
+      const response = await fetch("../api/checklist/organize-progress?destination="
+        + encodeURIComponent(destination));
+      const data = await response.json();
+      if (data.started && data.total) {
+        bar.value = data.percent;
+        line = `${what}：已完成 ${data.done} / ${data.total}（${data.percent}%）· 已等 ${seconds} 秒`
+          + (data.finished ? " · 正在收尾" : data.current ? ` · 正在处理 ${data.current}` : "");
+      }
+    } catch (error) {
+      // 轮询失败不影响服务器那边的整理，只是这一秒的进度没更新
+    }
+    label.textContent = line;
+  };
+  paint();
+  progressTimer = setInterval(paint, 1000);
+}
+
+function stopProgressWatch(finished) {
+  if (progressTimer) clearInterval(progressTimer);
+  progressTimer = null;
+  get("applyProgress").value = finished ? 100 : 0;
+  get("applyProgressText").textContent = finished ? "整理完成：100%" : "整理中断了，修好后点「继续上次没做完的整理」。";
+}
+
 get("rehearsal").addEventListener("click", async () => {
   const destination = get("destination").value;
   if (!destination) {
@@ -235,20 +274,16 @@ get("resume").addEventListener("click", async () => {
   }
   if (!confirm(`接着整理 ${destination} 里上次没做完的那批？已经做好的不会重做、原片也不会再动。`)) return;
   get("resume").disabled = true;
-  const started = Date.now();
-  const tick = () => {
-    const seconds = Math.round((Date.now() - started) / 1000);
-    status.textContent = `正在继续整理：已等 ${seconds} 秒。要转码，这一步结束前别关页面。`;
-  };
-  tick();
-  const timer = setInterval(tick, 1000);
+  let done = false;
+  startProgressWatch(destination, "正在继续整理");
   try {
     reportOrganizeSpend(await post("resume", {destination}, true));
+    done = true;
   } catch (error) {
     status.textContent = error.message;
     status.scrollIntoView({block: "center"});
   } finally {
-    clearInterval(timer);
+    stopProgressWatch(done);
     get("resume").disabled = false;
   }
 });
@@ -263,13 +298,8 @@ get("apply").addEventListener("click", async () => {
     + (issues ? ` 还有 ${issues} 条需要核对，这次只整理能命名的 ${ready} 条。` : "");
   if (!confirm(message + " 继续？")) return;
   get("apply").disabled = true;
-  const started = Date.now();
-  const tick = () => {
-    const seconds = Math.round((Date.now() - started) / 1000);
-    status.textContent = `正在整理成数据集：${total} 个视频，已等 ${seconds} 秒。要转码，可能要几分钟，这一步结束前别关页面。`;
-  };
-  tick();
-  const timer = setInterval(tick, 1000);
+  status.textContent = `正在整理成数据集：${total} 个视频。要转码，可能要几分钟，这一步结束前别关页面。`;
+  startProgressWatch(get("destination").value, "正在整理成数据集");
   let done = false;
   try {
     reportOrganizeSpend(await post("apply", {token, destination: get("destination").value}, true));
@@ -278,7 +308,7 @@ get("apply").addEventListener("click", async () => {
     status.textContent = error.message;
     status.scrollIntoView({block: "center"});
   } finally {
-    clearInterval(timer);
+    stopProgressWatch(done);
     token = "";
     updateApply();
     if (done && get("applyHint")) get("applyHint").textContent = "已整理完成。";

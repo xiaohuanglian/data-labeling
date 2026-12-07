@@ -433,6 +433,26 @@ def _dataset_bytes(folder: Path) -> int:
     return total
 
 
+def dataset_progress(destination: str) -> dict:
+    """给页面轮询用：现在整理到第几个了。没开始过就返回 started=False。"""
+    root = Path(destination).expanduser().resolve()
+    path = root / DATASET_PROGRESS
+    blank = {"started": False, "finished": False, "total": 0, "done": 0, "percent": 0, "current": ""}
+    if not path.is_file():
+        return blank
+    try:
+        progress = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return blank
+    total = len(progress.get("named", [])) + len(progress.get("unused", []))
+    done = len(progress.get("done", [])) + len(progress.get("moved", []))
+    finished = bool(progress.get("finished"))
+    return {"started": True, "finished": finished, "total": total, "done": done,
+            "percent": round(done * 100 / total) if total else 0,
+            "current": "" if finished else progress.get("current", ""),
+            "stats": progress.get("stats") or {}}
+
+
 def rehearsal(plan, destination: str, limit: int = 2) -> dict:
     """彩排：真转几个视频，验证这台机器能读、能转、能写、能校验出来 —— 原片一个都不动。
 
@@ -588,6 +608,9 @@ def _run_dataset(root: Path, named_dir: Path, unused_dir: Path, playback: bool, 
         pending = [item for item in groups[src_key] if item["relative"] not in done]
         if not pending:
             continue
+        # 记下"正在做哪一条"，页面轮询这个文件就能显示进度条。
+        _write_progress(root, {**progress, "done": sorted(done), "stats": stats,
+                               "finished": False, "current": pending[0]["original"]})
         src = Path(src_key)
         try:
             if src.is_file():
