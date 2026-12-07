@@ -220,6 +220,14 @@ def _remux(src: Path, dst: Path, timestamp_args: list[str], *, browser_audio=Fal
     )
 
 
+# 现场一批几百条视频，速度优先：preset 取 ultrafast。
+# 本机实测（同一段 6 秒 4K HEVC 样片）：veryfast 4.7 秒 → ultrafast 2.0 秒（快 2.4 倍），
+# 代价是同样 CRF 下体积约 2.5 倍（现场已确认"视频变大无所谓"）。
+# 想要更小的文件就把这里改回 "veryfast"（慢一倍多）或 "medium"（更慢更小）。
+X264_PRESET = "ultrafast"
+X264_CRF = "18"
+
+
 def _transcode(src: Path, dst: Path, timestamp_args: list[str]) -> None:
     # 默认会按拍摄方向把画面转正，Windows 播放器不用再认旋转标记。
     _run_ffmpeg(
@@ -242,9 +250,9 @@ def _transcode(src: Path, dst: Path, timestamp_args: list[str]) -> None:
             "-c:v",
             "libx264",
             "-preset",
-            "veryfast",
+            X264_PRESET,
             "-crf",
-            "18",
+            X264_CRF,
             "-pix_fmt",
             "yuv420p",
             "-profile:v",
