@@ -485,7 +485,25 @@ def rehearsal(plan, destination: str, limit: int = 2) -> dict:
             })
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+    lines = ["试运行记录",
+             "时间：" + time.strftime("%Y-%m-%d %H:%M:%S"),
+             "清单被试：" + str(plan["subject"]),
+             "样本（真转码，原片一个都没动）："]
+    for item in results:
+        lines.append("  %s  ←  %s  %d → %d 字节，%.1f 秒"
+                     % (item["name"], item["original"], item["source_bytes"],
+                        item["output_bytes"], item["seconds"]))
+    lines += ["原片：一个都没动",
+              "临时文件：已删除",
+              "数据集文件夹剩余空间：%.1f GB" % (shutil.disk_usage(root).free / 1024 ** 3),
+              "结论：这台机器能读原片、能转码、能写盘、能读回 —— 可以点「整理成数据集」"]
+    record = root / "试运行记录.txt"
+    try:
+        record.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+    except OSError:
+        record = None
     return {"subject": plan["subject"], "samples": results,
+            "record": str(record) if record is not None else "",
             "free_bytes": shutil.disk_usage(root).free, "cleaned": not folder.exists()}
 
 

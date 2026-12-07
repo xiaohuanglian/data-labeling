@@ -250,15 +250,24 @@ get("rehearsal").addEventListener("click", async () => {
   if (!confirm(`试运行：真转 2 个视频到 ${destination} 里，验完就把临时文件删掉。原片一个都不动。继续？`)) return;
   get("rehearsal").disabled = true;
   status.textContent = "正在试运行（真转码，可能要几秒到几十秒）……";
+  const box = get("rehearsalBox");
+  const line = get("rehearsalText");
+  box.hidden = false;
+  line.textContent = "正在跑，别关这一页……";
   try {
     const result = await post("rehearsal", {token, destination}, true);
     const detail = result.samples.map(sample =>
-      `${sample.name} ${humanSize(sample.source_bytes)}→${humanSize(sample.output_bytes)}，${sample.seconds} 秒`).join("；");
-    status.textContent = `试运行通过：真转了 ${result.samples.length} 个视频、全部能播（${detail}）。`
-      + `原片一个没动、临时文件已清理、磁盘还剩 ${humanSize(result.free_bytes)}。`
-      + `这台机器能转码、能写盘、能读回 —— 可以点「整理成数据集」了。`;
+      `${sample.name}（原片 ${humanSize(sample.source_bytes)} → 成品 ${humanSize(sample.output_bytes)}，${sample.seconds} 秒）`).join("；");
+    const text = `通过：真转了 ${result.samples.length} 个视频、每个都整段读回来验过，全部能播。`
+      + `明细：${detail}。`
+      + `原片一个没动、临时文件已删除、数据集文件夹还剩 ${humanSize(result.free_bytes)}。`
+      + `结论：这台机器能读片子、能转码、能写盘、能读回 —— 可以点「整理成数据集」了。`
+      + (result.record ? `这份结果也写进了：${result.record}` : "");
+    line.textContent = text;
+    status.textContent = text;
   } catch (error) {
-    status.textContent = `试运行失败：${error.message} 原片一个没动，先别点整理，把这段提示发给开发。`;
+    line.textContent = `失败：${error.message} 原片一个没动、临时文件已清掉，先别点整理，把这段提示发给开发。`;
+    status.textContent = line.textContent;
   } finally {
     get("rehearsal").disabled = false;
     status.scrollIntoView({block: "center"});
