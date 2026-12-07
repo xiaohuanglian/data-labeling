@@ -177,6 +177,19 @@ form.addEventListener("submit", async event => {
 const humanSize = (bytes) => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB"
   : bytes >= 1e6 ? (bytes / 1e6).toFixed(0) + " MB" : Math.max(1, Math.round(bytes / 1e3)) + " KB";
 
+function adoptedBytes(rows) {
+  const seen = new Set();
+  let bytes = 0;
+  for (const row of rows) {
+    for (const file of row.files) {
+      if (seen.has(file.src)) continue;
+      seen.add(file.src);
+      bytes += file.size || 0;
+    }
+  }
+  return bytes;
+}
+
 function reportOrganizeSpend(result) {
   status.textContent = `已整理好：采用 ${result.named_count} 个（在「已重命名」），未采用 ${result.unused_count} 个（在「未采用」）。`
     + `过程中最多额外占用 ${humanSize(result.peak_extra_bytes)}（一次只多占一个视频），`
@@ -217,7 +230,9 @@ get("apply").addEventListener("click", async () => {
   if (!token || !get("confirmed").checked) return;
   const issues = previewResult.rows.filter(row => row.issue).length;
   const total = previewResult.rows.reduce((count, row) => count + row.files.length, 0);
-  const message = `会就地整理 ${total} 个视频：采用的改名成 mp4 放进「已重命名」，其余原片原样搬进「未采用」。原片会被搬走、不再保留副本。`
+  const message = `会就地整理 ${total} 个视频（采用的原片共 ${humanSize(adoptedBytes(previewResult.rows))}）：`
+    + `采用的改名成 mp4 放进「已重命名」，其余原片原样搬进「未采用」。原片会被搬走、不再保留副本；`
+    + `过程中最多只多占一个视频的空间，不会先复制一整份。`
     + (issues ? ` 还有 ${issues} 条需要核对，这次只整理能命名的 ${ready} 条。` : "");
   if (!confirm(message + " 继续？")) return;
   get("apply").disabled = true;
