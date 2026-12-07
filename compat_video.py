@@ -10,6 +10,7 @@ HEVC 会重编码。
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -67,6 +68,22 @@ def get_ffmpeg() -> str:
             "找不到可用的 ffmpeg（转码、读拍摄时间都要用它）。便携包请先完整解压到本地磁盘，"
             "再双击「诊断.cmd」，把生成的 诊断报告.txt 发回给开发。"
         ) from exc
+
+
+def media_duration(path: Path) -> float | None:
+    """读这条视频本身的时长（秒）。读不到返回 None —— 只用来给现场显示「这条片子多长」。"""
+    try:
+        result = subprocess.run([get_ffmpeg(), "-hide_banner", "-i", str(path)],
+                                check=False, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = (result.stderr or "") + (result.stdout or "")
+    match = re.search(r"Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)", text)
+    if match is None:
+        return None
+    hours, minutes, seconds = match.groups()
+    return round(int(hours) * 3600 + int(minutes) * 60 + float(seconds), 1)
 
 
 def pick_folder() -> str:

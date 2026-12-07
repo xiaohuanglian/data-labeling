@@ -257,7 +257,7 @@ get("rehearsal").addEventListener("click", async () => {
   try {
     const result = await post("rehearsal", {token, destination}, true);
     const detail = result.samples.map(sample =>
-      `${sample.name}（原片 ${humanSize(sample.source_bytes)} → 成品 ${humanSize(sample.output_bytes)}，${sample.seconds} 秒）`).join("；");
+      `${sample.name}（原片 ${humanSize(sample.source_bytes)}${sample.duration ? `、时长 ${sample.duration} 秒` : ""} → 成品 ${humanSize(sample.output_bytes)}，处理用时 ${sample.seconds} 秒）`).join("；");
     const text = `通过：真转了 ${result.samples.length} 个视频、每个都整段读回来验过，全部能播。`
       + `明细：${detail}。`
       + `原片一个没动、临时文件已删除、数据集文件夹还剩 ${humanSize(result.free_bytes)}。`

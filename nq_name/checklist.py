@@ -18,7 +18,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from capture_time import capture_epoch
-from compat_video import export_playable, get_ffmpeg
+from compat_video import export_playable, get_ffmpeg, media_duration
 from nq_name.schema import normalize_subject, parse_stem
 
 NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -453,6 +453,10 @@ def dataset_progress(destination: str) -> dict:
             "stats": progress.get("stats") or {}}
 
 
+def _size_text(value: int) -> str:
+    return "%.1f MB" % (value / 1024 ** 2) if value >= 1024 ** 2 else "%.0f KB" % (value / 1024)
+
+
 def rehearsal(plan, destination: str, limit: int = 2) -> dict:
     """彩排：真转几个视频，验证这台机器能读、能转、能写、能校验出来 —— 原片一个都不动。
 
@@ -481,6 +485,7 @@ def rehearsal(plan, destination: str, limit: int = 2) -> dict:
                 "name": record["new"], "original": source.name,
                 "phone": "主机位" if record["source_phone"] == "A" else "相对机位",
                 "source_bytes": record["size"], "output_bytes": target.stat().st_size,
+                "duration": media_duration(source),
                 "seconds": round(time.monotonic() - started, 1),
             })
     finally:
@@ -488,11 +493,12 @@ def rehearsal(plan, destination: str, limit: int = 2) -> dict:
     lines = ["试运行记录",
              "时间：" + time.strftime("%Y-%m-%d %H:%M:%S"),
              "清单被试：" + str(plan["subject"]),
-             "样本（真转码，原片一个都没动）："]
+             "样本（真转码，原片一个都没动）——「处理用时」是转码+校验这条片子花的时间，不是片子本身的时长："]
     for item in results:
-        lines.append("  %s  ←  %s  %d → %d 字节，%.1f 秒"
-                     % (item["name"], item["original"], item["source_bytes"],
-                        item["output_bytes"], item["seconds"]))
+        length = "，时长 %.1f 秒" % item["duration"] if item.get("duration") else ""
+        lines.append("  %s  ←  %s  %s%s → 成品 %s，处理用时 %.1f 秒（转码 + 整段校验）"
+                     % (item["name"], item["original"], _size_text(item["source_bytes"]), length,
+                        _size_text(item["output_bytes"]), item["seconds"]))
     lines += ["原片：一个都没动",
               "临时文件：已删除",
               "数据集文件夹剩余空间：%.1f GB" % (shutil.disk_usage(root).free / 1024 ** 3),
