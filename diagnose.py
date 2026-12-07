@@ -246,7 +246,7 @@ def check_environment(root: Path) -> None:
         usage = shutil.disk_usage(root)
         say("所在盘可用空间：%.1f GB" % (usage.free / 1024**3))
         if usage.free < 2 * 1024**3:
-            problem("可用空间不到 2 GB —— 导出命名副本要再占一份，先腾地方")
+            problem("可用空间不到 2 GB —— 整理成数据集时每个视频要先写出 mp4 再删原片，先腾地方")
     except OSError as exc:
         say("查磁盘空间失败：%s" % exc)
     try:

@@ -486,7 +486,7 @@ def checklist_apply():
 def checklist_open_output():
     path = str(_last_output.get("path") or "")
     if not path or not Path(path).is_dir():
-        return jsonify({"error": "还没有生成命名副本，先生成一次。"}), 400
+        return jsonify({"error": "还没有整理成数据集，先整理一次。"}), 400
     try:
         reveal_path(Path(path))
     except OSError as exc:
