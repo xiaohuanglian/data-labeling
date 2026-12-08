@@ -123,7 +123,7 @@ function updateApply() {
   const hint = get("applyHint");
   if (hint) {
     hint.textContent = !button.disabled
-      ? "好了，可以点「整理成数据集」：采用的视频改名成 mp4 放进「已重命名」，其余原片原样搬进「未采用」。原片会搬走，不再留副本。第一次在这台机器上跑真数据，建议先点「试运行」真转 2 个视频，看行不行。"
+      ? "好了，可以点「整理成数据集」：采用的视频改名成 mp4 放进「<被试编号>/已处理/<动作>/」，其余原片原样搬进「<被试编号>/未采用/」。原片会搬走，不再留副本。第一次在这台机器上跑真数据，建议先点「试运行」真转 2 个视频，看行不行。"
       : !token ? "先点上面的「预览匹配」；预览完再把下面这个框勾上，按钮才会亮。"
         : !ready ? "这一批没有可命名的行，先照预览里的红字提示核对清单和原片。"
           : !hasDestination ? "先在「更改数据集文件夹」里填上数据集文件夹（默认那个就行），按钮才会亮。"
@@ -194,7 +194,7 @@ function adoptedBytes(rows) {
 }
 
 function reportOrganizeSpend(result) {
-  status.textContent = `已整理好：采用 ${result.named_count} 个（在「已重命名」），未采用 ${result.unused_count} 个（在「未采用」）。`
+  status.textContent = `已整理好：采用 ${result.named_count} 个（在「已处理」里按动作分好了文件夹），未采用 ${result.unused_count} 个（在「未采用」）。`
     + `过程中最多额外占用 ${humanSize(result.peak_extra_bytes)}（一次只多占一个视频），`
     + `净${result.net_bytes <= 0 ? "腾出" : "增加"} ${humanSize(Math.abs(result.net_bytes))}。`
     + (result.cleaned_bytes ? `顺手清掉了上次中断留下的临时文件 ${humanSize(result.cleaned_bytes)}。` : "")
@@ -295,6 +295,49 @@ get("resume").addEventListener("click", async () => {
   } finally {
     stopProgressWatch(done);
     get("resume").disabled = false;
+  }
+});
+
+get("migrate").addEventListener("click", async () => {
+  const destination = get("destination").value.trim();
+  if (!destination) {
+    status.textContent = "先在「更改数据集文件夹」里填上那个数据集文件夹（就是你以前整理时选的那个），再点这里。";
+    get("destination").scrollIntoView({block: "center"});
+    return;
+  }
+  const button = get("migrate");
+  button.disabled = true;
+  status.textContent = "正在看这个文件夹里有什么要搬……";
+  try {
+    let response = await fetch("/nq-name/api/checklist/migrate", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({destination, apply: false}),
+    });
+    let result = await response.json();
+    if (!response.ok) throw new Error(result.error || "打不开这个文件夹");
+    const lines = [`要把 ${result.count} 个东西搬进「${result.subject}」（共 ${humanSize(result.bytes)}）：`,
+      ...(result.plan || [])];
+    if (result.count > (result.plan || []).length) lines.push("……");
+    if (!confirm(`${lines.join("\n")}\n\n只挪位置、改文件夹名，视频一个字节都不动。现在搬吗？`)) {
+      status.textContent = "没有搬（你点了取消）。";
+      return;
+    }
+    status.textContent = "正在搬……";
+    response = await fetch("/nq-name/api/checklist/migrate", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({destination, apply: true}),
+    });
+    result = await response.json();
+    if (!response.ok) throw new Error(result.error || "搬的时候出错");
+    status.textContent = `搬好了：${result.moved} 个东西进了「${result.subject}」。`
+      + `现在里面是「已处理」（每个动作一个文件夹）和「未采用」，视频一个字节都没动。`
+      + `数据集文件夹：${result.project_root}`;
+    outputFolder = result.named;
+    get("outputActions").hidden = false;
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
   }
 });
 

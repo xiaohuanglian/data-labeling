@@ -399,16 +399,21 @@ def recorded_at(stamp):
     return datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="milliseconds") if stamp is not None else ""
 
 
-DATASET_NAMED = "已重命名"
+DATASET_NAMED = "已处理"
 DATASET_UNUSED = "未采用"
+LEGACY_NAMED = "已重命名"
 DATASET_LOG = "整理记录.csv"
 DATASET_PROGRESS = "整理进度.json"
 DATASET_CHECKLIST = "清单核对.csv"
+# 旧结构留在根上的这些文件，改结构时要一起搬进被试文件夹里。
+LEGACY_LOGS = ("整理记录.csv", "整理记录.xlsx", "清单核对.csv", "清单核对.xlsx", DATASET_PROGRESS)
 SPACE_MARGIN = 300 * 1024 * 1024
 # 成品/原片 的体积比：ultrafast + CRF 18 实测约 2.5 倍，用来估"还要腾多少地"。
 OUTPUT_RATIO = 2.5
 # 强杀/断电会留下这些临时目录，里面是原片的硬链接 —— 不清就等于白占一份视频的空间。
 LEFTOVER_PREFIXES = (".playback-", ".试运行-", ".encode-probe-", ".~compat-src-", ".copy-")
+# 「<被试编号>」这一层文件夹长这样：P021、P019…
+SUBJECT_FOLDER_RE = re.compile(r"^[A-Za-z]\d+$")
 _running: dict = {}
 _running_lock = threading.Lock()
 
@@ -442,9 +447,30 @@ def _tree_bytes(path: Path) -> int:
 
 
 def _clean_leftovers(root: Path) -> int:
-    """清掉上次强杀/断电留下的临时目录：里面是原片的硬链接，不清就等于悄悄白占空间。"""
+    """清掉上次强杀/断电留下的临时目录：里面是原片的硬链接，不清就等于悄悄白占空间。
+
+    现在视频分在「<被试编号>/已处理/<动作文件夹>/」，所以这些层都要扫一遍；
+    旧结构（视频摊在「已重命名/」里）也留着，免得老文件夹里一直白占空间。
+    """
     freed = 0
-    for folder in (root, root / DATASET_NAMED, root / DATASET_UNUSED):
+    folders = [root]
+    for candidate in (root / DATASET_NAMED, root / DATASET_UNUSED, root / LEGACY_NAMED):
+        if candidate.is_dir():
+            folders.append(candidate)
+    for named in (root / DATASET_NAMED, root / LEGACY_NAMED):
+        if named.is_dir():
+            folders.extend(item for item in named.iterdir() if item.is_dir())
+    if root.is_dir():
+        for project in root.iterdir():
+            if not project.is_dir() or not SUBJECT_FOLDER_RE.fullmatch(project.name):
+                continue
+            folders.append(project)
+            for inner in (project / DATASET_NAMED, project / DATASET_UNUSED):
+                if not inner.is_dir():
+                    continue
+                folders.append(inner)
+                folders.extend(item for item in inner.iterdir() if item.is_dir())
+    for folder in folders:
         if not folder.is_dir():
             continue
         for path in list(folder.iterdir()):
@@ -509,7 +535,7 @@ def _dataset_bytes(folder: Path) -> int:
     exFAT / FAT32 / 网络盘没有 inode 概念（st_ino 恒为 0），那种盘上只能每个文件都算。
     """
     seen, total = set(), 0
-    for path in folder.glob("*.mp4"):
+    for path in folder.rglob("*.mp4"):
         stat = path.stat()
         if stat.st_ino == 0:
             total += stat.st_size
@@ -521,12 +547,20 @@ def _dataset_bytes(folder: Path) -> int:
 
 
 def dataset_progress(destination: str) -> dict:
-    """给页面轮询用：现在整理到第几个了。没开始过就返回 started=False。"""
+    """给页面轮询用：现在整理到第几个了。没开始过就返回 started=False。
+
+    进度现在写在被试文件夹里（`<数据集>/<被试编号>/整理进度.json`），旧结构直接摊在根上，
+    所以两处都看，取最新的那一份。
+    """
     root = Path(destination).expanduser().resolve()
-    path = root / DATASET_PROGRESS
     blank = {"started": False, "finished": False, "total": 0, "done": 0, "percent": 0, "current": ""}
-    if not path.is_file():
+    candidates = [root / DATASET_PROGRESS]
+    if root.is_dir():
+        candidates += sorted(root.glob("*/" + DATASET_PROGRESS))
+    files = [item for item in candidates if item.is_file()]
+    if not files:
         return blank
+    path = max(files, key=lambda item: item.stat().st_mtime_ns)
     try:
         progress = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -630,14 +664,23 @@ def _prepare_dataset(plan, destination: str) -> dict:
                          "换一个普通文件夹（例如 %s），或者把「数据集文件夹」那一格留空，用默认文件夹。"
                          % (root, exc, root / "动作采集" / "数据集"))
     cleaned = _clean_leftovers(root)
-    progress_file = root / DATASET_PROGRESS
+    for name in (LEGACY_NAMED, DATASET_NAMED, DATASET_UNUSED):
+        if (root / name).is_dir():
+            raise ValueError(
+                "这个文件夹里还是旧结构（「%s」直接摊在根上）。先点「改成新结构（把旧文件夹搬进编号里）」"
+                "把它搬进去 —— 只挪位置、不动视频；或者换一个空文件夹。" % name)
+    subject = str(plan.get("subject") or "").strip()
+    if not subject:
+        raise ValueError("清单里没有被试编号：先在《动作采集现场清单》第 3 行 B 列填上（例如 P021），再重新预览。")
+    project_root = root / subject
+    progress_file = project_root / DATASET_PROGRESS
     if progress_file.is_file():
         try:
             previous = json.loads(progress_file.read_text(encoding="utf-8"))
         except ValueError:
             previous = {}
         if not previous.get("finished"):
-            raise ValueError("这个文件夹里有一次没做完的整理，先点「继续整理」把它做完，或换一个空文件夹。")
+            raise ValueError("这个被试文件夹里有一次没做完的整理，先点「继续整理」把它做完，或换一个空文件夹。")
     blocked = [row for row in plan["rows"] if row["issue"]]
     if blocked:
         first = "、".join(str(row["excel_row"]) for row in blocked[:6])
@@ -654,17 +697,19 @@ def _prepare_dataset(plan, destination: str) -> dict:
         stat = src.stat()
         if (stat.st_size, stat.st_mtime_ns) != (record["size"], record["mtime"]):
             raise ValueError(f"原片已变化，请重新预览：{src.name}")
-    named_dir, unused_dir = root / DATASET_NAMED, root / DATASET_UNUSED
+    named_dir, unused_dir = project_root / DATASET_NAMED, project_root / DATASET_UNUSED
     taken = {path.name.casefold() for path in unused_dir.iterdir()} if unused_dir.is_dir() else set()
     used = {str(Path(record["src"]).resolve()) for record in records}
     named, metadata = [], {}
     for row in plan["rows"]:
         for record in row["files"]:
-            target = named_dir / record["new"]
+            folder = record.get("folder") or ""
+            target = named_dir / folder / record["new"]
             if target.exists():
                 raise ValueError(f"「{DATASET_NAMED}」里已经有 {target.name}，请换一个空文件夹，或先把旧的那份移走。")
-            named.append({"src": str(Path(record["src"]).resolve()), "name": target.name,
-                          "relative": f"{DATASET_NAMED}/{target.name}", "take": record["take"],
+            inside = f"{folder}/{target.name}" if folder else target.name
+            named.append({"src": str(Path(record["src"]).resolve()), "name": target.name, "folder": folder,
+                          "relative": f"{DATASET_NAMED}/{inside}", "take": record["take"],
                           "camera": record["camera"], "original": record["original"],
                           "phone": "主机位" if record["source_phone"] == "A" else "相对机位",
                           "row": row["excel_row"], "recorded_at": record["recorded_at"],
@@ -689,7 +734,9 @@ def _prepare_dataset(plan, destination: str) -> dict:
             taken.add(name.casefold())
             unused.append({"src": str(src), "name": name, "relative": f"{DATASET_UNUSED}/{name}",
                            "phone": phone})
-    return {"cleaned_bytes": cleaned, "root": root, "named_dir": named_dir, "unused_dir": unused_dir, "playback": bool(plan.get("prepare_playback")),
+    project_root.mkdir(parents=True, exist_ok=True)
+    return {"cleaned_bytes": cleaned, "root": project_root, "subject": subject, "dataset_root": root,
+            "named_dir": named_dir, "unused_dir": unused_dir, "playback": bool(plan.get("prepare_playback")),
             "progress": {"version": 1, "finished": False, "subject": plan["subject"],
                          "playback": bool(plan.get("prepare_playback")), "named": named, "unused": unused,
                          "metadata": metadata, "done": [], "moved": [],
@@ -718,8 +765,8 @@ def _run_dataset(root: Path, named_dir: Path, unused_dir: Path, playback: bool, 
     这样任何时刻只多占一个视频的空间（原片直接搬走，不留副本），
     中途失败会留下「整理进度.json」，点「继续整理」接着做。
     """
-    named_dir.mkdir(exist_ok=True)
-    unused_dir.mkdir(exist_ok=True)
+    named_dir.mkdir(parents=True, exist_ok=True)
+    unused_dir.mkdir(parents=True, exist_ok=True)
     done = set(progress.get("done", []))
     moved = set(progress.get("moved", []))
     saved = progress.get("stats") or {}
@@ -757,7 +804,8 @@ def _run_dataset(root: Path, named_dir: Path, unused_dir: Path, playback: bool, 
                     raise RuntimeError(
                         f"磁盘剩余空间不够了（只剩 {left / 1e9:.1f} GB，还要能放下一个视频并留出余量）。"
                         f"腾出空间后点「继续整理」接着做，已经做好的 {len(done)} 个不会重做。")
-                primary = named_dir / pending[0]["name"]
+                primary = named_dir / pending[0].get("folder", "") / pending[0]["name"]
+                primary.parent.mkdir(parents=True, exist_ok=True)
                 if primary.exists():
                     primary.unlink()
                 if playback:
@@ -771,7 +819,8 @@ def _run_dataset(root: Path, named_dir: Path, unused_dir: Path, playback: bool, 
                 stats["peak"] = max(stats["peak"], stats["live"])
                 for other in pending[1:]:
                     # 同一条原片服务多个条件：第二个名字用硬链接，不额外占空间（所以不计入写出量）。
-                    other_target = named_dir / other["name"]
+                    other_target = named_dir / other.get("folder", "") / other["name"]
+                    other_target.parent.mkdir(parents=True, exist_ok=True)
                     other_target.unlink(missing_ok=True)
                     try:
                         os.link(primary, other_target)
@@ -786,7 +835,8 @@ def _run_dataset(root: Path, named_dir: Path, unused_dir: Path, playback: bool, 
                     # 拿实际做出来的成品/原片比例修正预估，别再用固定倍数去猜剩余空间。
                     ratio = max(OUTPUT_RATIO, min(4.0, stats["written"] / stats["deleted"] * 1.3))
             else:
-                broken = [item["relative"] for item in pending if not (named_dir / item["name"]).is_file()]
+                broken = [item["relative"] for item in pending
+                          if not (named_dir / item.get("folder", "") / item["name"]).is_file()]
                 if broken:
                     raise RuntimeError(f"原片不在了，{broken[0]} 也没生成")
             # 先把「这条做完了」落盘，再写记录：反过来的话，正好卡在中间被杀会重复记一行。
@@ -842,7 +892,8 @@ def _run_dataset(root: Path, named_dir: Path, unused_dir: Path, playback: bool, 
 
 
 def organize_dataset(plan, destination: str) -> dict:
-    """就地整理成数据集：采用的视频转成 mp4 放进「已重命名」，其余原片原样搬进「未采用」。
+    """就地整理成数据集：采用的视频转成 mp4 放进「<被试编号>/已处理/<动作文件夹>/」，
+    其余原片原样搬进「<被试编号>/未采用/」。
 
     原片是搬走、不是复制，所以不需要再准备一份空间；哪个视频转好验过，就立刻删哪个原片。
     """
@@ -855,24 +906,140 @@ def organize_dataset(plan, destination: str) -> dict:
                               prepared["playback"], prepared["progress"])
     finally:
         _release_dataset(prepared["root"])
-    return {**result, "cleaned_bytes": prepared["cleaned_bytes"]}
+    return {**result, "cleaned_bytes": prepared["cleaned_bytes"], "subject": prepared["subject"]}
+
+
+def _find_unfinished_progress(root: Path) -> tuple:
+    """找这次要接着做的进度文件：新的在「<被试编号>/整理进度.json」，旧的直接摊在根上。"""
+    candidates = [root / DATASET_PROGRESS]
+    if root.is_dir():
+        candidates += sorted(root.glob("*/" + DATASET_PROGRESS))
+    found = False
+    for path in candidates:
+        if not path.is_file():
+            continue
+        found = True
+        try:
+            progress = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            raise ValueError("「%s/%s」读不出来（%s）：先把它删掉或者换一个文件夹。"
+                             % (path.parent.name, path.name, exc)) from exc
+        if not progress.get("finished"):
+            return path.parent, progress
+    if found:
+        raise ValueError("这次的整理已经做完了")
+    raise ValueError("这个文件夹里没有没做完的整理")
 
 
 def resume_dataset(destination: str) -> dict:
-    """继续上一次没做完的整理（进度记录在数据集文件夹的「整理进度.json」里）。"""
+    """继续上一次没做完的整理（进度记在「整理进度.json」里，新结构在被试文件夹里）。"""
     root = Path(destination).expanduser().resolve()
-    progress_file = root / DATASET_PROGRESS
-    if not progress_file.is_file():
-        raise ValueError("这个文件夹里没有没做完的整理")
-    progress = json.loads(progress_file.read_text(encoding="utf-8"))
-    if progress.get("finished"):
-        raise ValueError("这次的整理已经做完了")
+    project_root, progress = _find_unfinished_progress(root)
+    legacy = project_root == root          # 旧结构：视频摊在根上的「已重命名/」里
     cleaned = _clean_leftovers(root)
-    _acquire_dataset(root)
+    _acquire_dataset(project_root)
     compat_video.reset_hardware()
     try:
-        result = _run_dataset(root, root / DATASET_NAMED, root / DATASET_UNUSED,
+        named_dir = project_root / (LEGACY_NAMED if legacy else DATASET_NAMED)
+        result = _run_dataset(project_root, named_dir, project_root / DATASET_UNUSED,
                               bool(progress.get("playback", True)), progress)
     finally:
-        _release_dataset(root)
+        _release_dataset(project_root)
     return {**result, "cleaned_bytes": cleaned}
+
+
+def _subject_from_videos(folder) -> str:
+    """从已改名的视频文件名里读被试编号（六段式第一段，例如 P021）。"""
+    counts: dict = {}
+    if folder is not None and Path(folder).is_dir():
+        for path in Path(folder).rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in {".mp4", ".mov", ".m4v"}:
+                continue
+            head = path.stem.split("_", 1)[0]
+            if re.fullmatch(r"[A-Za-z]\d+", head):
+                key = head.upper()
+                counts[key] = counts.get(key, 0) + 1
+    if not counts:
+        return ""
+    return max(counts.items(), key=lambda pair: pair[1])[0]
+
+
+def _subject_from_manifest(folder) -> str:
+    """从「标注批次.json」的 key（p021_a13_l_e00_v01）里读被试编号。"""
+    if folder is None:
+        return ""
+    try:
+        data = json.loads((Path(folder) / BATCH_MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    for key in (data.get("takes") or {}):
+        match = re.match(r"([A-Za-z]\d+)_", str(key))
+        if match:
+            return match.group(1).upper()
+    return ""
+
+
+def migrate_layout(destination: str, apply: bool = False) -> dict:
+    """把旧结构（「已重命名」「未采用」摊在根上）原地搬成新结构「<被试编号>/{未采用,已处理}/」。
+
+    只挪位置、改文件夹名，视频一个字节都不动；apply=False 时只列出要搬的东西（干跑）。
+    """
+    root = Path(destination).expanduser().resolve()
+    if not destination or not root.is_dir():
+        raise ValueError("请选择已存在的数据集文件夹")
+    named = next((folder for folder in (root / LEGACY_NAMED, root / DATASET_NAMED) if folder.is_dir()), None)
+    unused = root / DATASET_UNUSED if (root / DATASET_UNUSED).is_dir() else None
+    if named is None and unused is None:
+        raise ValueError("这个文件夹里没有旧结构（没看到「%s」或「%s」），不用搬。"
+                         % (LEGACY_NAMED, DATASET_UNUSED))
+    progress_path = root / DATASET_PROGRESS
+    if progress_path.is_file():
+        try:
+            unfinished = not json.loads(progress_path.read_text(encoding="utf-8")).get("finished")
+        except ValueError:
+            unfinished = False
+        if unfinished:
+            raise ValueError("这批还有没做完的整理（整理进度.json 里写着没完成）："
+                             "先点「继续上次没做完的整理」把它做完，再改结构。")
+    subject = _subject_from_videos(named) or _subject_from_manifest(named)
+    if not subject:
+        raise ValueError("看不出这批视频的被试编号（文件名不像 P021_A13_… 这种）：先确认这批是不是"
+                         "已经用工具改过名；也可以手动新建一个「P021」文件夹、把「已重命名」「未采用」挪进去。")
+    project_root = root / subject
+    target_named, target_unused = project_root / DATASET_NAMED, project_root / DATASET_UNUSED
+    moves: list = []
+    for source, target_dir in ((named, target_named), (unused, target_unused)):
+        if source is None:
+            continue
+        for path in sorted(source.iterdir()):
+            moves.append((path, target_dir / path.name))
+    for name in LEGACY_LOGS:
+        path = root / name
+        if path.is_file():
+            moves.append((path, project_root / name))
+    conflicts = [dst for _, dst in moves if dst.exists()]
+    summary = {
+        "root": str(root), "subject": subject, "project_root": str(project_root),
+        "named": str(target_named), "unused": str(target_unused), "apply": bool(apply),
+        "count": len(moves), "bytes": sum(_tree_bytes(src) for src, _ in moves),
+        "conflicts": [str(item) for item in conflicts[:10]],
+        "plan": ["%s → %s" % (src.relative_to(root), dst.relative_to(root)) for src, dst in moves[:15]],
+    }
+    if conflicts:
+        raise ValueError("目标位置已经有同名的东西（%s…）：先把它移走或者改名，再重新搬。"
+                         % "、".join(item.name for item in conflicts[:3]))
+    if not apply or not moves:
+        return summary
+    moved = 0
+    for src, dst in moves:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dst))
+        if not dst.exists():
+            raise RuntimeError("搬「%s」没成功（目标 %s 没出现）：已经搬好的不动，再看一眼报错，"
+                               "或者手动把剩下的挪过去。" % (src.name, dst))
+        moved += 1
+    for folder in (named, unused):
+        if folder is not None and folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()
+    summary["moved"] = moved
+    return summary

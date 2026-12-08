@@ -47,7 +47,8 @@ from nq_name.schema import (
     schema_payload,
 )
 from nq_name.checklist import (
-    MISSING_SOURCE, dataset_progress, organize_dataset, rename_preview, rehearsal, resume_dataset)
+    MISSING_SOURCE, dataset_progress, migrate_layout, organize_dataset, rename_preview, rehearsal,
+    resume_dataset)
 from nq_name.rotate_media import (
     css_degrees_from_ccw,
     export_with_display_rotation,
@@ -477,8 +478,9 @@ def checklist_apply():
         result = organize_dataset(plan, destination)
     except (ValueError, OSError, RuntimeError) as exc:
         return jsonify({"error": str(exc)}), 400
-    _last_output["path"] = str(result["named"])
-    return jsonify({"output": str(result["root"]), "named": str(result["named"]),
+    _last_output["path"] = str(result["root"])
+    return jsonify({"output": str(result["root"]), "subject": result.get("subject", ""),
+                    "named": str(result["named"]),
                     "unused": str(result["unused"]), "log": str(result["log"]),
                     "named_count": result["named_count"], "unused_count": result["unused_count"],
                     "written_bytes": result["written_bytes"], "peak_extra_bytes": result["peak_extra_bytes"],
@@ -505,13 +507,30 @@ def checklist_resume():
         result = resume_dataset(destination)
     except (ValueError, OSError, RuntimeError) as exc:
         return jsonify({"error": str(exc)}), 400
-    _last_output["path"] = str(result["named"])
+    _last_output["path"] = str(result["root"])
     return jsonify({"output": str(result["root"]), "named": str(result["named"]),
                     "unused": str(result["unused"]), "log": str(result["log"]),
                     "named_count": result["named_count"], "unused_count": result["unused_count"],
                     "written_bytes": result["written_bytes"], "peak_extra_bytes": result["peak_extra_bytes"],
                     "net_bytes": result["net_bytes"],
                     "cleaned_bytes": result.get("cleaned_bytes", 0)})
+
+
+@app.post("/api/checklist/migrate")
+def checklist_migrate():
+    """把旧结构（「已重命名」「未采用」摊在根上）原地搬成「<被试编号>/{未采用,已处理}/」。
+
+    apply=False 只干跑、把要搬的东西列出来；apply=True 才真搬（只挪位置、视频一个字节不动）。
+    """
+    data = request.get_json() or {}
+    try:
+        result = migrate_layout(clean_user_path(data.get("destination", "")),
+                                apply=bool(data.get("apply")))
+    except (ValueError, OSError, RuntimeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    if result.get("apply"):
+        _last_output["path"] = result["project_root"]
+    return jsonify(result)
 
 
 @app.post("/api/checklist/rehearsal")

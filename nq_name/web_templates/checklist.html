@@ -29,7 +29,7 @@
   <a href="../">返回非量化命名</a>
   <h1>按现场清单批量命名</h1>
   <p>先选择清单，再分两次导入两台拍摄手机：<strong>主机位</strong>是「正面／背对屏幕」那组里正对屏幕的那台，<strong>相对机位</strong>是站在它对面那台。保留正式录制中的旧片和异常片，试录片单独放置。</p>
-  <p>工具会把采用的视频转成可播放的 MP4、就地改名，整理成「已重命名」和「未采用」两个子文件夹（原片会搬走、不再保留副本）。{% if not usb_available %}在 Mac 上可先用「图像捕捉」把两台 iPhone 的视频分别导入两个文件夹。{% endif %}</p>
+  <p>工具会把采用的视频转成可播放的 MP4、就地改名，并按<strong>被试编号</strong>分好：里面是「<strong>已处理</strong>」（每个动作一个文件夹，标注产生的 CSV 也落在动作文件夹里）和「<strong>未采用</strong>」（废弃片，原样留着）。原片会搬走、不再保留副本。</p>
   <form id="batchForm" class="card">
     <div>
       <label for="checklist">现场清单 Excel</label>
@@ -88,7 +88,7 @@
     <div class="card">
       <details>
         <summary>更改数据集文件夹（默认建到「文档 → 动作采集标注 → &lt;被试编号&gt;-数据集」）</summary>
-        <label for="destination">数据集文件夹（里面自动分「已重命名」和「未采用」）</label>
+        <label for="destination">数据集文件夹（里面自动建「&lt;被试编号&gt;/已处理/&lt;动作&gt;」和「&lt;被试编号&gt;/未采用」）</label>
         <div class="picker-row"><input id="destination"><button class="btn secondary" type="button" data-browse="destination">浏览</button></div>
       </details>
       <label><input id="confirmed" type="checkbox"> 已核对预览中的动作、侧别和机位</label>
@@ -96,6 +96,8 @@
       <button id="apply" class="btn primary" disabled>整理成数据集（就地改名）</button>
       <button id="rehearsal" class="btn secondary" type="button" disabled>试运行（真转 2 个视频，不碰原片）</button>
       <button id="resume" class="btn secondary" type="button">继续上次没做完的整理</button>
+      <button id="migrate" class="btn secondary" type="button">改成新结构（旧文件夹原地搬进编号里）</button>
+      <p class="hint">以前整理过的文件夹（根上直接是「已重命名」和「未采用」）点这个按钮搬成新结构：只挪位置、改文件夹名，视频一个字节都不动。填的是那个数据集文件夹，不用先预览。</p>
       <div id="applyProgressBox" class="progress-box" hidden>
         <progress id="applyProgress" max="100" value="0"></progress>
         <span id="applyProgressText" class="hint"></span>
