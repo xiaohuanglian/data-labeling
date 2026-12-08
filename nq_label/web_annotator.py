@@ -10,6 +10,8 @@ import math
 import os
 import re
 import tempfile
+import traceback
+from datetime import datetime
 from functools import wraps
 from threading import Lock, RLock
 import webbrowser
@@ -18,6 +20,7 @@ from urllib.parse import unquote
 
 import cv2
 from flask import Flask, jsonify, render_template, request, send_file
+from werkzeug.exceptions import HTTPException
 
 from capture_time import sort_names
 from nq_name.checklist import BATCH_MANIFEST
@@ -165,7 +168,32 @@ def labels_csv_path(_filename: str = "") -> Path:
 
 
 COMPLETION_FILE = "标注完成.json"
+ERROR_LOG = "错误日志.txt"
 annotation_lock = RLock()
+
+
+@app.errorhandler(Exception)
+def handle_unexpected_error(exc):
+    """别再把网页上只显示一句 INTERNAL SERVER ERROR：写成中文，并把完整报错落盘。"""
+    if isinstance(exc, HTTPException) and exc.code < 500:
+        return exc
+    trace = traceback.format_exc()
+    folder = None
+    try:
+        folder = Path(cfg["folder"]) if cfg.get("folder") else None
+    except (TypeError, ValueError):
+        folder = None
+    target = (folder or APP_DIR) / ERROR_LOG
+    try:
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write("\n===== %s =====\n%s" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), trace))
+    except OSError:
+        pass
+    return jsonify({
+        "ok": False,
+        "error": "%s：%s（完整报错已写进「%s」，把最后几行发给开发）"
+                 % (type(exc).__name__, exc, target.name),
+    }), 500
 
 
 def serialize_annotation(view):
@@ -180,6 +208,15 @@ def read_json(path: Path) -> dict:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        # 文件坏了（写到一半被拔电、被别的程序改过）不能整个页面都报错：把它留成「-坏文件」再看。
+        broken = path.with_name(path.stem + "-坏文件" + path.suffix)
+        try:
+            if not broken.exists():
+                path.replace(broken)
+        except OSError:
+            pass
         return {}
 
 
@@ -886,9 +923,15 @@ def mark_rep():
     update_completion(folder, filename)
 
     siblings = sibling_video_names(filename)
-    segments = segments_from_rows(filename, all_rows, csv_path)   # 用刚写进去的那份行数据，不再读盘
-    captures = rows_to_captures(action_seq, "", [new_row])
-    return jsonify({
+    try:
+        segments = segments_from_rows(filename, all_rows, csv_path)   # 用刚写进去的那份行数据，不再读盘
+        captures = rows_to_captures(action_seq, "", [new_row])
+        warning = ""
+    except Exception as exc:  # noqa: BLE001
+        # 记录已经写进 CSV 了；不能因为"把结果整理成给页面的一屏 JSON"失败就说整次都失败。
+        segments, captures = [], []
+        warning = "记录已经写进 CSV，但生成这一屏的显示数据时出错：%s" % exc
+    payload = {
         "ok": True,
         "action_seq": str(action_seq),
         "start_frame": start_frame,
@@ -901,7 +944,10 @@ def mark_rep():
         "csv_name": csv_path.name,
         "captures": captures,
         "segments": segments,
-    })
+    }
+    if warning:
+        payload["warning"] = warning
+    return jsonify(payload)
 
 
 @app.post("/api/complete-take")

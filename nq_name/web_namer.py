@@ -76,6 +76,27 @@ cfg = {
     "sync_enabled": True,
 }
 
+
+@app.errorhandler(Exception)
+def handle_unexpected_error(exc):
+    """别再把网页上只显示一句 INTERNAL SERVER ERROR：写成中文，并把完整报错落盘。"""
+    from werkzeug.exceptions import HTTPException
+    import traceback
+    from datetime import datetime
+    if isinstance(exc, HTTPException) and exc.code < 500:
+        return exc
+    target = APP_DIR / "错误日志.txt"
+    try:
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write("\n===== %s =====\n%s"
+                         % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), traceback.format_exc()))
+    except OSError:
+        pass
+    return jsonify({
+        "error": "%s：%s（完整报错已写进「%s」，把最后几行发给开发）"
+                 % (type(exc).__name__, exc, target.name),
+    }), 500
+
 # P001-0度 / P001-90度 … → 受试者 + 机位
 CAMERA_FOLDER_RE = re.compile(
     r"^(?P<subject>P\d+)-(?P<angle>0|90|180|270)度$",
