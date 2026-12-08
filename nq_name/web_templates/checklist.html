@@ -79,6 +79,14 @@
     </details>
     <p>主机位＝「正面／背对屏幕」那组里正对屏幕的那台，相对机位＝站在它对面那台（机位自动配对：0°↔180°、90°↔270°）。</p>
   </form>
+  <section class="card">
+    <label for="destination">数据集文件夹（整理和「改成新结构」都用这一格）</label>
+    <p class="hint">整理成数据集时，工具会在里面按被试编号建「&lt;被试编号&gt;/已处理/&lt;动作&gt;」（每个动作一个文件夹，标注产生的 CSV 也落在动作文件夹里）和「&lt;被试编号&gt;/未采用」（废弃片，原样留着）。不填就默认建到「文档 → 动作采集标注 → &lt;被试编号&gt;-数据集」。</p>
+    <div class="picker-row"><input id="destination"><button class="btn secondary" type="button" data-browse="destination">浏览</button></div>
+    <button id="migrate" class="btn secondary" type="button">改成新结构（旧文件夹原地搬进编号里）</button>
+    <p class="hint">以前整理过的文件夹（根上直接是「已重命名」和「未采用」）点这个按钮搬成新结构：只挪位置、改文件夹名，视频一个字节都不动。<strong>不用先预览，也不用选上面两个原片目录</strong>，填好这一格就能点。</p>
+    <p id="status" role="status" aria-live="polite"></p>
+  </section>
   <section id="previewPanel" class="batch-preview" hidden>
     <label><input id="showSkipped" type="checkbox"> 显示清单中未采用的行</label>
     <table>
@@ -86,18 +94,11 @@
       <tbody id="previewRows"></tbody>
     </table>
     <div class="card">
-      <details>
-        <summary>更改数据集文件夹（默认建到「文档 → 动作采集标注 → &lt;被试编号&gt;-数据集」）</summary>
-        <label for="destination">数据集文件夹（里面自动建「&lt;被试编号&gt;/已处理/&lt;动作&gt;」和「&lt;被试编号&gt;/未采用」）</label>
-        <div class="picker-row"><input id="destination"><button class="btn secondary" type="button" data-browse="destination">浏览</button></div>
-      </details>
       <label><input id="confirmed" type="checkbox"> 已核对预览中的动作、侧别和机位</label>
       <p id="applyHint" class="hint"></p>
       <button id="apply" class="btn primary" disabled>整理成数据集（就地改名）</button>
       <button id="rehearsal" class="btn secondary" type="button" disabled>试运行（真转 2 个视频，不碰原片）</button>
       <button id="resume" class="btn secondary" type="button">继续上次没做完的整理</button>
-      <button id="migrate" class="btn secondary" type="button">改成新结构（旧文件夹原地搬进编号里）</button>
-      <p class="hint">以前整理过的文件夹（根上直接是「已重命名」和「未采用」）点这个按钮搬成新结构：只挪位置、改文件夹名，视频一个字节都不动。填的是那个数据集文件夹，不用先预览。</p>
       <div id="applyProgressBox" class="progress-box" hidden>
         <progress id="applyProgress" max="100" value="0"></progress>
         <span id="applyProgressText" class="hint"></span>
@@ -107,7 +108,6 @@
         <span id="rehearsalText" class="hint"></span>
       </div>
     </div>
-    <p id="status" role="status" aria-live="polite"></p>
   </section>
   <section id="outputActions" class="card" hidden>
     <button id="startLabel" class="btn primary" type="button">开始标注这批视频</button>
