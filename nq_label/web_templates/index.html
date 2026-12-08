@@ -5,9 +5,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Rep 起止帧标注</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="static/style.css?v=16" />
 </head>
 <body>
@@ -82,7 +79,7 @@
 
           <div class="video-panel" id="videoPanel" tabindex="0">
             <div class="video-wrap" id="videoWrap">
-              <video id="video" playsinline preload="auto"></video>
+              <video id="video" playsinline preload="metadata"></video>
               <div class="video-placeholder" id="videoPlaceholder">视频加载后显示在这里</div>
             </div>
             <div class="video-resize-handle" id="videoResizeHandle" title="上下拖动等比例缩放视频">
@@ -133,7 +130,7 @@
             </div>
           </div>
 
-          <p class="hint center shortcut-hint">空格 = 播放/暂停 · [ = 开始 · ] = 结束并写入 · ← → = 逐帧</p>
+          <p class="hint center shortcut-hint">空格 = 播放/暂停 · [ = 开始 · ] = 结束并写入 · ← → = 逐帧 · Esc = 清掉这次标记</p>
 
           <div class="captures-panel">
             <div class="captures-header">
@@ -179,6 +176,6 @@
     const LABEL_CHOICES = {{ label_choices | tojson }};
     const STYLE_CHOICES = {{ style_choices | tojson }};
   </script>
-  <script src="static/app.js?v=checklist-40"></script>
+  <script src="static/app.js?v=checklist-41"></script>
 </body>
 </html>

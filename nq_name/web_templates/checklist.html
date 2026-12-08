@@ -85,7 +85,6 @@
     <div class="picker-row"><input id="destination"><button class="btn secondary" type="button" data-browse="destination">浏览</button></div>
     <button id="migrate" class="btn secondary" type="button">改成新结构（旧文件夹原地搬进编号里）</button>
     <p class="hint">以前整理过的文件夹（根上直接是「已重命名」和「未采用」）点这个按钮搬成新结构：只挪位置、改文件夹名，视频一个字节都不动。<strong>不用先预览，也不用选上面两个原片目录</strong>，填好这一格就能点。</p>
-    <p id="status" role="status" aria-live="polite"></p>
   </section>
   <section id="previewPanel" class="batch-preview" hidden>
     <label><input id="showSkipped" type="checkbox"> 显示清单中未采用的行</label>
@@ -113,6 +112,8 @@
     <button id="startLabel" class="btn primary" type="button">开始标注这批视频</button>
     <button id="openOutput" class="btn secondary" type="button">打开数据集文件夹</button>
   </section>
+  <!-- 提示放最下面：以前在上面，一有提示页面就跳回表格前面，标起来要翻半天 -->
+  <p id="status" role="status" aria-live="polite"></p>
   <dialog id="matchDialog">
     <form id="matchForm">
       <h2 id="matchTitle">指定原片</h2>

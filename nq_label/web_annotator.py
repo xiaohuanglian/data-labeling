@@ -11,7 +11,7 @@ import os
 import re
 import tempfile
 from functools import wraps
-from threading import RLock
+from threading import Lock, RLock
 import webbrowser
 from pathlib import Path
 from urllib.parse import unquote
@@ -183,8 +183,56 @@ def read_json(path: Path) -> dict:
         return {}
 
 
+# CSV / JSON / 目录清单这类小文件读得极频繁：保存一个 rep、切一次文件夹都会连着读十几遍。
+# 全部按「路径 + mtime + 大小」缓存 —— 写过的文件 mtime 一定变，所以不会读到旧内容。
+_CACHE_LOCK = Lock()
+_CSV_CACHE: dict = {}
+_JSON_CACHE: dict = {}
+_VIDEOS_CACHE: dict = {}
+_VIDEO_INFO_CACHE: dict = {}
+_PROGRESS_CACHE: dict = {}
+_MISSING = object()
+_NO_CACHE = bool(os.environ.get("NQ_NO_CACHE"))   # 性能对比用：置 1 就每次都真读
+
+
+def _stamp(*paths) -> tuple:
+    stamps = []
+    for path in paths:
+        try:
+            info = Path(path).stat()
+            stamps.append((str(path), info.st_mtime_ns, info.st_size))
+        except OSError:
+            stamps.append((str(path), 0, 0))
+    return tuple(stamps)
+
+
+def _cached(cache: dict, key, build):
+    if _NO_CACHE:
+        return build()
+    with _CACHE_LOCK:
+        hit = cache.get(key, _MISSING)
+    if hit is not _MISSING:
+        return hit
+    value = build()
+    with _CACHE_LOCK:
+        if len(cache) >= 256:
+            cache.clear()
+        cache[key] = value
+    return value
+
+
+def read_csv_rows_cached(path: Path) -> list:
+    return _cached(_CSV_CACHE, _stamp(path), lambda: read_csv_rows(path))
+
+
+def read_json_cached(path: Path) -> dict:
+    return _cached(_JSON_CACHE, _stamp(path), lambda: read_json(path))
+
+
 def batch_takes(folder: Path) -> dict:
-    return read_json(folder.parent / BATCH_MANIFEST).get("takes", {})
+    manifest = Path(folder).parent / BATCH_MANIFEST
+    return _cached(_JSON_CACHE, _stamp(manifest),
+                   lambda: read_json(manifest).get("takes", {}))
 
 
 def update_completion(folder: Path, filename: str, record: dict | None = None) -> None:
@@ -208,11 +256,11 @@ def update_completion(folder: Path, filename: str, record: dict | None = None) -
 
 
 def load_completed_takes_for(folder: Path, rows=None, metadata=None) -> set[str]:
-    rows = read_csv_rows(labels_csv_path_for(folder)) if rows is None else rows
+    rows = read_csv_rows_cached(labels_csv_path_for(folder)) if rows is None else rows
     metadata = batch_takes(folder) if metadata is None else metadata
     done = {take_key(row["来源视频"]) for row in rows
             if row.get("来源视频") and take_key(row["来源视频"]) not in metadata}
-    records = read_json(folder / COMPLETION_FILE)
+    records = read_json_cached(folder / COMPLETION_FILE)
     for key, record in records.items():
         source = record.get("source", "")
         if source and Path(source).name == source and (folder / source).is_file() and (
@@ -222,25 +270,34 @@ def load_completed_takes_for(folder: Path, rows=None, metadata=None) -> set[str]
     return done
 
 
-def get_video_fps(video_path: Path) -> float:
-    cap = cv2.VideoCapture(str(video_path))
+def get_video_info(video_path: Path) -> tuple[float, int]:
+    """一次打开视频，同时取 fps 和总帧数。
+
+    原来 fps、帧数各开一次 cv2.VideoCapture —— 4K 文件一次就要几十到几百毫秒，
+    加载一个视频和保存一个 rep 都各开两次，是"按了 ] 要等一下"的直接来源。
+    """
+    path = Path(video_path)
+    return _cached(_VIDEO_INFO_CACHE, _stamp(path), lambda: _probe_video(path))
+
+
+def _probe_video(path: Path) -> tuple[float, int]:
+    cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
-        return 30.0
+        return 30.0, 0
     try:
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        return fps if fps > 0 else 30.0
+        count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
     finally:
         cap.release()
+    return (fps if fps > 0 else 30.0), (count if count > 0 else 0)
+
+
+def get_video_fps(video_path: Path) -> float:
+    return get_video_info(video_path)[0]
 
 
 def get_video_frame_count(video_path: Path) -> int:
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        return 0
-    try:
-        return int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    finally:
-        cap.release()
+    return get_video_info(video_path)[1]
 
 
 def timestamp_to_frame(timestamp_sec: float, fps: float) -> int:
@@ -463,9 +520,16 @@ def rows_to_captures(action_seq: int, style: str, rows: list[dict[str, str]]) ->
     return captures
 
 
-def load_video_segments_and_captures(filename: str) -> tuple[list[dict], list[dict], Path]:
+def segments_from_rows(filename: str, all_rows: list, csv_path: Path) -> list[dict]:
+    """从已经读进内存的 CSV 行里算动作段（保存之后不要再从磁盘读一遍）。"""
+    return [segment_meta_from_rows(action_seq, style, seg_rows, csv_path)
+            for action_seq, style, seg_rows in group_video_segments(filename, all_rows)]
+
+
+def load_video_segments_and_captures(filename: str,
+                                     rows: list | None = None) -> tuple[list[dict], list[dict], Path]:
     csv_path = labels_csv_path(filename)
-    all_rows = read_csv_rows(csv_path)
+    all_rows = read_csv_rows_cached(csv_path) if rows is None else rows
     segments_meta: list[dict] = []
     captures: list[dict] = []
     for action_seq, style, seg_rows in group_video_segments(filename, all_rows):
@@ -482,11 +546,17 @@ def list_videos(folder: Path) -> list[str]:
     folder = Path(folder)
     if not folder.is_dir():
         return []
+    return _cached(_VIDEOS_CACHE, _stamp(folder), lambda: _list_videos_uncached(folder))
+
+
+def _list_videos_uncached(folder: Path) -> list[str]:
     names = [
         p.name for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTS
     ]
     # 名字被 Windows 打乱时按文件内部的拍摄时间排，顺序仍与录制一致。
-    return sort_names(folder, names)
+    # allow_ffmpeg=False：列表只用内联解析、读不到就按文件名排 ——
+    # 绝不为每条视频起一个 ffmpeg 子进程（156 条就是 156 个进程，首屏会被拖死）。
+    return sort_names(folder, names, allow_ffmpeg=False)
 
 
 def action_folder_sort_key(folder: Path) -> tuple:
@@ -508,6 +578,12 @@ def discover_action_folders(root: Path) -> list[Path]:
 
 def folder_progress(folder: Path) -> dict:
     folder = Path(folder)
+    key = (str(folder), _stamp(folder, labels_csv_path_for(folder),
+                              folder.parent / BATCH_MANIFEST, folder / COMPLETION_FILE))
+    return _cached(_PROGRESS_CACHE, key, lambda: _folder_progress_uncached(folder))
+
+
+def _folder_progress_uncached(folder: Path) -> dict:
     videos = list_videos(folder)
     takes = {take_key(name) for name in videos}
     done = load_completed_takes_for(folder) if videos else set()
@@ -617,22 +693,29 @@ def get_config():
 @app.get("/api/videos/status")
 def videos_status():
     """返回当前文件夹内每个视频是否已标注及动作段数量。"""
+    root = cfg.get("root") or ""
+    # 一次把当前受试者的动作文件夹进度算好；不要再调 config_payload() 重算一遍
+    #（那会把 13 个动作文件夹的 CSV、标注批次.json、标注完成.json 又各读一次）。
+    action_folders = ([folder_progress(item) for item in discover_action_folders(Path(root))]
+                      if root else [])
     folder = cfg["folder"]
     if not folder or not Path(folder).is_dir():
-        return jsonify({"ok": True, "videos": []})
-    videos = list_videos(Path(folder))
+        return jsonify({"ok": True, "videos": [], "action_folders": action_folders,
+                        "folder": folder, "folder_name": Path(folder).name if folder else "",
+                        "root": root})
     path = Path(folder)
+    videos = list_videos(path)
     metadata = batch_takes(path)
-    completions = read_json(path / COMPLETION_FILE)
-    all_rows = read_csv_rows(labels_csv_path(""))
+    completions = read_json_cached(path / COMPLETION_FILE)
+    all_rows = read_csv_rows_cached(labels_csv_path(""))
     completed = load_completed_takes_for(path, all_rows, metadata)
     return jsonify({
         "ok": True,
         "videos": [video_annotation_status(name, completed, all_rows, metadata, completions) for name in videos],
-        "action_folders": config_payload().get("action_folders") or [],
+        "action_folders": action_folders,
         "folder": folder,
         "folder_name": Path(folder).name,
-        "root": cfg.get("root") or "",
+        "root": root,
     })
 
 
@@ -732,8 +815,7 @@ def video_meta(filename: str):
     stem = video_stem(filename)
     folder = Path(cfg["folder"])
     video_path = (folder / filename).resolve()
-    fps = get_video_fps(video_path) if video_path.is_file() else 30.0
-    frame_count = get_video_frame_count(video_path) if video_path.is_file() else 0
+    fps, frame_count = get_video_info(video_path) if video_path.is_file() else (30.0, 0)
     return jsonify({
         "ok": True,
         "stem": stem,
@@ -769,8 +851,7 @@ def mark_rep():
     if not filename or video_path.parent != folder.resolve() or not video_path.is_file():
         return jsonify({"ok": False, "error": "视频不存在"}), 400
 
-    fps = get_video_fps(video_path)
-    total_frames = get_video_frame_count(video_path)
+    fps, total_frames = get_video_info(video_path)
     max_frame = max(total_frames - 1, 0)
     start_frame = min(timestamp_to_frame(start_sec, fps), max_frame)
     end_frame = min(timestamp_to_frame(end_sec, fps), max_frame)
@@ -805,7 +886,7 @@ def mark_rep():
     update_completion(folder, filename)
 
     siblings = sibling_video_names(filename)
-    segments, _all_captures, csv_path = load_video_segments_and_captures(filename)
+    segments = segments_from_rows(filename, all_rows, csv_path)   # 用刚写进去的那份行数据，不再读盘
     captures = rows_to_captures(action_seq, "", [new_row])
     return jsonify({
         "ok": True,

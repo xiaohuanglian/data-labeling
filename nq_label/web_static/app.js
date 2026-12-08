@@ -168,7 +168,10 @@ function currentVideoTime() {
 function markStart() {
   const v = $("video");
   const sec = currentVideoTime();
-  if (sec == null) return;
+  if (sec == null) {
+    setStatus("视频还没加载好，等画面出来再按 [", false);
+    return;
+  }
   if (state.playing) v.pause();
   state.startSec = sec;
   state.startFrame = parseInt(currentFrameFromTime(sec), 10);
@@ -179,7 +182,10 @@ function markStart() {
 async function markEnd() {
   const v = $("video");
   const sec = currentVideoTime();
-  if (sec == null) return;
+  if (sec == null) {
+    setStatus("视频还没加载好，等画面出来再按 ]", false);
+    return;
+  }
   if (state.startSec == null) {
     setStatus("请先按 [ 标记开始", false);
     return;
@@ -201,6 +207,7 @@ async function saveRep() {
   if (!name) return false;
 
   state.marking = true;
+  setStatus("正在写入…");
   try {
     const res = await post("api/mark-rep", {
       filename: name,
@@ -451,8 +458,9 @@ async function refreshVideosStatus() {
       if (res.root != null) state.root = res.root;
       renderActionPicker();
     }
-  } catch (_) {
-    state.annotatedMap = {};
+  } catch (error) {
+    // 读失败别把已有的 ✓ 全清空 —— 标注同学会以为数据丢了。
+    setStatus(`状态读取失败（${error.message}），列表可能不是最新的，稍后会自动刷新。`, false);
   }
   renderVideoPicker();
   renderChecklistInfo();
@@ -473,14 +481,13 @@ async function refreshCaptures() {
     updateNavButtons();
     updateRepProgress();
     $("btnDeleteCapture").disabled = !state.currentCapture;
-  } catch (_) {
-    state.captures = [];
-    state.segments = [];
+  } catch (error) {
+    setStatus(`这一段的信息没读到（${error.message}），页面上的标记先留着，可以再点一次。`, false);
     renderSegmentsList();
     renderVideoPicker();
     updateNavButtons();
     updateRepProgress();
-    $("btnDeleteCapture").disabled = true;
+    $("btnDeleteCapture").disabled = !state.currentCapture;
   }
 }
 
@@ -528,7 +535,9 @@ async function loadVideoAt(idx) {
 
   $("lblFilename").textContent = state.folderName ? `${state.folderName} · ${name}` : name;
   $("progressChip").textContent = progressChipText(idx);
-  $("videoPlaceholder").hidden = true;
+  $("videoPlaceholder").hidden = false;
+  $("videoPlaceholder").textContent = "正在加载视频…";
+  setMarkButtonsEnabled(false);
   $("btnPlay").textContent = "播放";
   renderVideoPicker();
   updateNavButtons();
@@ -536,7 +545,6 @@ async function loadVideoAt(idx) {
   state.playing = false;
   v.pause();
   v.src = `api/video/${encodeURIComponent(name)}`;
-  v.load();
   renderChecklistInfo();
 
   clearCaptureInfo();
@@ -561,6 +569,32 @@ function stepTime(delta) {
     v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + delta));
     syncFromVideo();
   });
+}
+
+let seekTimer = null;
+
+function seekNow(seconds) {
+  const v = $("video");
+  const clamped = Math.max(0, Math.min(v.duration || 0, seconds));
+  if (typeof v.fastSeek === "function") v.fastSeek(clamped);
+  else v.currentTime = clamped;
+}
+
+function scheduleSeek(seconds) {
+  // 拖进度条时每个 input 事件算一帧，直接写 currentTime 会触发 seek 风暴
+  //（4K 上表现为"拖了没反应、一顿一顿"）。一帧最多 seek 一次。
+  if (seekTimer) return;
+  seekTimer = requestAnimationFrame(() => {
+    seekTimer = null;
+    seekNow(seconds);
+  });
+}
+
+function setMarkButtonsEnabled(enabled) {
+  for (const id of ["btnMarkStart", "btnMarkEnd"]) {
+    const btn = $(id);
+    if (btn) btn.disabled = !enabled;
+  }
 }
 
 function applyLoadedConfig(cfg) {
@@ -745,7 +779,7 @@ function focusVideoPanel() {
 
 function handleGlobalKeydown(e) {
   if ($("workspace").hidden) return;
-  if (e.target.matches("input, textarea, select") || e.target.isContentEditable) return;
+  if (e.target.matches("input, textarea, select, button, a") || e.target.isContentEditable) return;
 
   if (e.code === "Space") {
     e.preventDefault();
@@ -756,6 +790,10 @@ function handleGlobalKeydown(e) {
   } else if (e.code === "BracketRight") {
     e.preventDefault();
     markEnd();
+  } else if (e.code === "Escape") {
+    e.preventDefault();
+    clearMarkers();
+    setStatus("已清掉这次的两个标记（视频和已保存的数据都没动）");
   } else if (e.code === "ArrowLeft") {
     e.preventDefault();
     stepTime(-1 / state.fps);
@@ -881,15 +919,26 @@ function bindEvents() {
     syncFromVideo();
     window.updateVideoBaseSize?.();
   });
+  // 画面真出来才藏占位、才让按 [ ]：4K 起播慢，早藏掉就是一块黑，还容易让人以为按坏了。
+  v.addEventListener("canplay", () => {
+    $("videoPlaceholder").hidden = true;
+    setMarkButtonsEnabled(true);
+  });
+  v.addEventListener("waiting", () => setMarkButtonsEnabled(false));
 
   $("seekBar").addEventListener("input", () => {
     state.seeking = true;
     if (v.duration) {
-      v.currentTime = ($("seekBar").value / 1000) * v.duration;
-      updateTimeDisplay(v.currentTime);
+      const seconds = ($("seekBar").value / 1000) * v.duration;
+      updateTimeDisplay(seconds);
+      scheduleSeek(seconds);
     }
   });
-  $("seekBar").addEventListener("change", () => { state.seeking = false; v.pause(); });
+  $("seekBar").addEventListener("change", () => {
+    state.seeking = false;
+    v.pause();
+    if (v.duration) seekNow(($("seekBar").value / 1000) * v.duration);
+  });
 
   document.addEventListener("keydown", handleGlobalKeydown, true);
 }
@@ -903,7 +952,10 @@ async function init() {
     if (cfg.folder && new URLSearchParams(window.location.search).get("start") === "1") {
       await startAnnotating();
     }
-  } catch (_) {}
+  } catch (error) {
+    console.error("读取初始配置失败", error);
+    setStatus(`读取配置失败：${error.message}`, false);
+  }
 }
 
 init();

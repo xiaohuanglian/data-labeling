@@ -163,6 +163,20 @@ form.addEventListener("submit", async event => {
     const issues = result.rows.filter(row => row.issue).length;
     const skipped = result.rows.filter(row => row.skipped).length;
     get("confirmed").checked = false;
+    const empty = [];
+    if (!result.file_counts[0]) empty.push("主机位");
+    if (!result.file_counts[1]) empty.push("相对机位");
+    if (empty.length) {
+      // 原片已经被上次整理搬走、转成 mp4 了：这时再预览必然一条都对不上，别让满屏红字把人吓住。
+      get("previewRows").innerHTML = "";
+      status.textContent = `${empty.join("、")}那个文件夹里一个视频都没有（0 条），所以下面没有可核对的行。`
+        + `如果你上次已经整理过这批片子：原片被搬走、转成了 mp4，再拿原片目录来预览一定对不上，不是你哪里点错了。`
+        + `想把上次整理的结果搬成新结构，填好下面「数据集文件夹」那一格、直接点「改成新结构」，不用预览；`
+        + `要重新整理这批，请重新从手机把原片导出来，再选这两个原片目录。`;
+      get("previewPanel").hidden = false;
+      updateApply();
+      return;
+    }
     renderPreviewRows();
     status.textContent = `被试 ${result.subject}。主机位：${result.file_counts[0]} 条，相对机位：${result.file_counts[1]} 条。可命名 ${ready} 条，需核对 ${issues} 条，未采用 ${skipped} 条。` +
       (result.order_match ? "" : ` ${result.pair_reason || ""} 按已填实拍序应有 主机位 ${result.expected_counts[0]} 条、相对机位 ${result.expected_counts[1]} 条。`) +

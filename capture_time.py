@@ -158,18 +158,22 @@ def _read_with_ffmpeg(path: Path) -> float | None:
     return probed[0] if probed else None
 
 
-def capture_epoch(path: Path) -> float | None:
-    """视频拍摄时刻（秒，可直接排序）；读不到返回 None。"""
+def capture_epoch(path: Path, allow_ffmpeg: bool = True) -> float | None:
+    """视频拍摄时刻（秒，可直接排序）；读不到返回 None。
+
+    allow_ffmpeg=False 时不用 ffmpeg 兜底：标注页一次要排上百条视频，
+    每条起一个 ffmpeg 子进程（还带超时）会把首屏拖死，读不到就按文件名排。
+    """
     try:
         stat = path.stat()
     except OSError:
         return None
-    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    key = (str(path), stat.st_mtime_ns, stat.st_size, allow_ffmpeg)
     with _lock:
         if key in _cache:
             return _cache[key]
     value = _read_movie_time(path)
-    if value is None:
+    if value is None and allow_ffmpeg:
         value = _read_with_ffmpeg(path)
     with _lock:
         if len(_cache) > _CACHE_LIMIT:
@@ -200,22 +204,22 @@ def stamp_of(folder: Path, name: str) -> str:
     return datetime.fromtimestamp(epoch).strftime("%H%M%S")
 
 
-def order_key(folder: Path, name: str) -> tuple:
+def order_key(folder: Path, name: str, allow_ffmpeg: bool = True) -> tuple:
     """排序键：名字里带戳的在前（按戳），其次按读出来的拍摄时间，最后按名字。"""
     folder = Path(folder)
     stamp = name_stamp(name)
     if len(stamp) == _A_STAMP_MIN_LEN:
         return (0, int(stamp) / 100, name.casefold())
-    epoch = capture_epoch(folder / name)
+    epoch = capture_epoch(folder / name, allow_ffmpeg=allow_ffmpeg)
     if epoch is not None:
         return (1, epoch, name.casefold())
     return (2, 0.0, name.casefold())
 
 
-def sort_names(folder: Path, names: list[str]) -> list[str]:
+def sort_names(folder: Path, names: list[str], allow_ffmpeg: bool = True) -> list[str]:
     """按拍摄时间排；读不到时间的排在最后，按文件名兜底。"""
     folder = Path(folder)
-    return sorted(names, key=lambda name: order_key(folder, name))
+    return sorted(names, key=lambda name: order_key(folder, name, allow_ffmpeg=allow_ffmpeg))
 
 
 def missing_time(folder: Path, names: list[str]) -> list[str]:
