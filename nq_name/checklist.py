@@ -404,6 +404,7 @@ DATASET_UNUSED = "未采用"
 LEGACY_NAMED = "已重命名"
 DATASET_LOG = "整理记录.csv"
 DATASET_PROGRESS = "整理进度.json"
+COMPLETION_FILE = "标注完成.json"
 DATASET_CHECKLIST = "清单核对.csv"
 # 旧结构留在根上的这些文件，改结构时要一起搬进被试文件夹里。
 LEGACY_LOGS = ("整理记录.csv", "整理记录.xlsx", "清单核对.csv", "清单核对.xlsx", DATASET_PROGRESS)
@@ -979,67 +980,256 @@ def _subject_from_manifest(folder) -> str:
     return ""
 
 
-def migrate_layout(destination: str, apply: bool = False) -> dict:
-    """把旧结构（「已重命名」「未采用」摊在根上）原地搬成新结构「<被试编号>/{未采用,已处理}/」。
+TAKE_IN_NAME_RE = re.compile(r"[A-Za-z]\d+_([A-Za-z]\d+)_")
 
-    只挪位置、改文件夹名，视频一个字节都不动；apply=False 时只列出要搬的东西（干跑）。
+
+def _load_manifest(*folders: Path) -> dict:
+    for folder in folders:
+        path = Path(folder) / BATCH_MANIFEST
+        if path.is_file():
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except ValueError:
+                return {}
+    return {}
+
+
+def _action_folder_name(manifest: dict, name: str) -> str:
+    """这条视频该放进哪个动作文件夹：先查标注批次.json，查不到就用文件名里的动作码。"""
+    entry = (manifest.get("takes") or {}).get(Path(name).stem.rsplit("_", 1)[0].casefold()) or {}
+    match = re.match(r"(A\d{2})\s+([^\r\n]+)", str(entry.get("action") or ""))
+    if match:
+        return match.group(1) + "-" + re.sub(r'[\\/:*?"<>|]', "_", match.group(2).strip())
+    code = TAKE_IN_NAME_RE.match(name)
+    return code.group(1) if code else ""
+
+
+def _csv_action_folder(name: str) -> str:
+    """P021-A14-双脚提踵_labels.csv → A14-双脚提踵。"""
+    match = re.match(r"[A-Za-z]\d+-(.+)_labels\.csv$", name, re.IGNORECASE)
+    return match.group(1) if match else ""
+
+
+def _split_completion(source: Path, target_dir: Path, project_root: Path,
+                      manifest: dict, subs: dict, moves: list) -> bool:
+    """把摊在「已处理」根上的标注完成.json 按动作拆进各自的动作文件夹。
+
+    返回 True 表示每个动作都写了一份新的（拆分前的原件会被挪到编号层留底）。
+    """
+    try:
+        records = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    buckets: dict = {}
+    for key, record in records.items():
+        name = str(record.get("source") or "")
+        folder = _action_folder_name(manifest, name) if name else ""
+        buckets.setdefault(folder, {})[key] = record
+    fresh = True
+    for folder, bucket in buckets.items():
+        target_folder = target_dir / folder if folder else target_dir
+        target = target_folder / COMPLETION_FILE
+        if target.exists():
+            fresh = False
+            continue
+        subs[str(target)] = json.dumps(bucket, ensure_ascii=False, indent=2)
+        moves.append(("split", source, target))
+    if fresh:
+        backup = project_root / "标注完成-拆分前.json"
+        if not backup.exists():
+            moves.append(("move", source, backup))
+    return fresh
+
+
+def _split_labels_csv(source: Path, target_dir: Path, project_root: Path, manifest: dict,
+                      subject: str, subs: dict, moves: list) -> bool:
+    """摊平状态下标过的 CSV（名字会是「P021-已处理_labels.csv」）按动作拆进动作文件夹。
+
+    只涉及一个动作时直接改好名字搬过去；涉及多个动作时按动作各写一份。
+    返回 True 表示已经处理（原文不留在「已处理」根上）。
+    """
+    try:
+        with source.open("r", encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.reader(handle))
+    except (OSError, ValueError):
+        return False
+    if len(rows) < 2:
+        return False
+    header, body = rows[0], rows[1:]
+    column = header.index("来源视频") if "来源视频" in header else None
+    buckets: dict = {}
+    for row in body:
+        name = row[column] if column is not None and column < len(row) else ""
+        folder = _action_folder_name(manifest, str(name)) if name else ""
+        buckets.setdefault(folder, []).append(row)
+    if not buckets:
+        return False
+    if len(buckets) == 1 and list(buckets)[0]:
+        folder = list(buckets)[0]
+        target = target_dir / folder / ("%s-%s_labels.csv" % (subject, folder))
+        if target.exists():
+            return False
+        moves.append(("move", source, target))
+        return True
+    fresh = True
+    for folder, bucket in buckets.items():
+        target_folder = target_dir / folder if folder else target_dir
+        target = target_folder / ("%s-%s_labels.csv" % (subject, folder or DATASET_NAMED))
+        if target.exists():
+            fresh = False
+            continue
+        import io
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(header)
+        writer.writerows(bucket)
+        subs[str(target)] = "\ufeff" + buffer.getvalue()
+        moves.append(("write", source, target))
+    if fresh:
+        backup = project_root / ("拆分前-" + source.name)
+        if not backup.exists():
+            moves.append(("move", source, backup))
+    return fresh
+
+
+def migrate_layout(destination: str, apply: bool = False) -> dict:
+    """把目录就地摆成「<被试编号>/{未采用, 已处理/<动作>/视频}」。
+
+    两种情况都认：
+    ① 旧结构 —— 根上直接是「已重命名」「未采用」（老版本整理出来的）；
+    ② 半新结构 —— 「<编号>/已处理」里视频还摊平着（没按动作分文件夹）。
+    只挪位置、改文件夹名，视频一个字节都不动。apply=False 只列清单（干跑）。
     """
     root = Path(destination).expanduser().resolve()
     if not destination or not root.is_dir():
         raise ValueError("请选择已存在的数据集文件夹")
-    named = next((folder for folder in (root / LEGACY_NAMED, root / DATASET_NAMED) if folder.is_dir()), None)
-    unused = root / DATASET_UNUSED if (root / DATASET_UNUSED).is_dir() else None
-    if named is None and unused is None:
-        raise ValueError("这个文件夹里没有旧结构（没看到「%s」或「%s」），不用搬。"
-                         % (LEGACY_NAMED, DATASET_UNUSED))
-    progress_path = root / DATASET_PROGRESS
-    if progress_path.is_file():
+
+    named_root = root / LEGACY_NAMED if (root / LEGACY_NAMED).is_dir() else (
+        root / DATASET_NAMED if (root / DATASET_NAMED).is_dir() else None)
+    unused_root = root / DATASET_UNUSED if (root / DATASET_UNUSED).is_dir() else None
+    subject_dir = next((path for path in sorted(root.iterdir())
+                        if path.is_dir() and SUBJECT_FOLDER_RE.match(path.name)), None)
+    project_root = None
+    if named_root is None and unused_root is None:
+        if subject_dir is None:
+            raise ValueError("这个文件夹里没有可以整理的结构（没看到「%s」「%s」，也没有「P021」这种编号文件夹）。"
+                             % (LEGACY_NAMED, DATASET_UNUSED))
+        # 填的是上一层：视频在「<被试编号>/」里面（新结构，或者编号层里还是旧结构）
+        named = next((folder for folder in (subject_dir / DATASET_NAMED, subject_dir / LEGACY_NAMED)
+                      if folder.is_dir()), None)
+        unused = subject_dir / DATASET_UNUSED if (subject_dir / DATASET_UNUSED).is_dir() else None
+        project_root = subject_dir
+    elif named_root is not None and named_root.name == DATASET_NAMED and subject_dir is None:
+        # 填的就是被试那一层：里面直接是「已处理」「未采用」
+        named, unused, project_root = named_root, unused_root, root
+    else:
+        # 旧结构：根上摊着「已重命名」「未采用」，要补一层编号（编号算出来再定）
+        named, unused = named_root, unused_root
+
+    for candidate in [root / DATASET_PROGRESS, *sorted(root.glob("*/" + DATASET_PROGRESS))]:
+        if not candidate.is_file():
+            continue
         try:
-            unfinished = not json.loads(progress_path.read_text(encoding="utf-8")).get("finished")
+            unfinished = not json.loads(candidate.read_text(encoding="utf-8")).get("finished")
         except ValueError:
             unfinished = False
         if unfinished:
-            raise ValueError("这批还有没做完的整理（整理进度.json 里写着没完成）："
-                             "先点「继续上次没做完的整理」把它做完，再改结构。")
-    subject = _subject_from_videos(named) or _subject_from_manifest(named)
+            raise ValueError("这批还有没做完的整理（%s 里写着没完成）：先点「继续上次没做完的整理」把它做完，"
+                             "再整理结构。" % candidate.relative_to(root))
+
+    subject = (_subject_from_videos(named) or _subject_from_manifest(named)
+               or (_subject_from_videos(subject_dir) if subject_dir else "")
+               or (subject_dir.name if subject_dir is not None else ""))
     if not subject:
-        raise ValueError("看不出这批视频的被试编号（文件名不像 P021_A13_… 这种）：先确认这批是不是"
-                         "已经用工具改过名；也可以手动新建一个「P021」文件夹、把「已重命名」「未采用」挪进去。")
-    project_root = root / subject
+        raise ValueError("看不出这批视频的被试编号（文件名不像 P021_A13_… 这种）：先确认这批是不是已经用工具"
+                         "改过名；也可以手动新建一个「P021」文件夹、把「已重命名」「未采用」挪进去。")
+    if project_root is None:
+        project_root = root / subject
     target_named, target_unused = project_root / DATASET_NAMED, project_root / DATASET_UNUSED
+    manifest = _load_manifest(named, target_named, project_root)
     moves: list = []
-    for source, target_dir in ((named, target_named), (unused, target_unused)):
-        if source is None:
-            continue
-        for path in sorted(source.iterdir()):
-            moves.append((path, target_dir / path.name))
-    for name in LEGACY_LOGS:
-        path = root / name
-        if path.is_file():
-            moves.append((path, project_root / name))
-    conflicts = [dst for _, dst in moves if dst.exists()]
+    subs: dict = {}
+    in_place = named is not None and named.resolve() == target_named.resolve()
+
+    def place(source: Path, target_dir: Path) -> None:
+        """视频/CSV 放进对应动作文件夹；已经是文件夹的整个搬过去。"""
+        if source.is_dir():
+            moves.append(("move", source, target_dir / source.name))
+            return
+        if source.name == BATCH_MANIFEST and in_place:
+            return                                    # 它就该待在「已处理」根上
+        if source.name == COMPLETION_FILE:
+            if in_place:
+                _split_completion(source, target_dir, project_root, manifest, subs, moves)
+                return
+            moves.append(("move", source, target_dir / source.name))
+            return
+        if source.suffix.lower() == ".csv":
+            folder = _csv_action_folder(source.name)
+            existing = {path.name for path in target_dir.iterdir() if path.is_dir()} if target_dir.is_dir() else set()
+            if in_place and (not folder or folder not in existing):
+                # 摊平状态下标出来的 CSV：名字里写的是「已处理」而不是动作名 → 按内容拆
+                if _split_labels_csv(source, target_dir, project_root, manifest, subject, subs, moves):
+                    return
+            moves.append(("move", source, target_dir / folder / source.name if folder
+                          else target_dir / source.name))
+            return
+        folder = _action_folder_name(manifest, source.name)
+        moves.append(("move", source, target_dir / folder / source.name if folder
+                      else target_dir / source.name))
+
+    if named is not None:
+        for path in sorted(named.iterdir()):
+            if in_place:
+                if path.is_dir():
+                    continue                              # 已经分好的动作文件夹，不用动
+                if path.name in LEGACY_LOGS and path.name != BATCH_MANIFEST:
+                    moves.append(("move", path, project_root / path.name))
+                    continue
+                if path.name == BATCH_MANIFEST:
+                    continue
+            place(path, target_named)
+    if unused is not None and unused.resolve() != target_unused.resolve():
+        for path in sorted(unused.iterdir()):
+            moves.append(("move", path, target_unused / path.name))
+    if project_root != root:
+        for name in LEGACY_LOGS:
+            path = root / name
+            if path.is_file():
+                moves.append(("move", path, project_root / name))
+    moves = [item for item in moves if Path(item[1]).resolve() != Path(item[2]).resolve()]
+    conflicts = [dst for _, _, dst in moves if dst.exists() and str(dst) not in subs]
     summary = {
         "root": str(root), "subject": subject, "project_root": str(project_root),
         "named": str(target_named), "unused": str(target_unused), "apply": bool(apply),
-        "count": len(moves), "bytes": sum(_tree_bytes(src) for src, _ in moves),
+        "count": len(moves), "bytes": sum(_tree_bytes(src) for _, src, _ in moves),
         "conflicts": [str(item) for item in conflicts[:10]],
-        "plan": ["%s → %s" % (src.relative_to(root), dst.relative_to(root)) for src, dst in moves[:15]],
+        "plan": ["%s → %s" % (src.relative_to(root), dst.relative_to(root)) for _, src, dst in moves[:15]],
     }
     if conflicts:
-        raise ValueError("目标位置已经有同名的东西（%s…）：先把它移走或者改名，再重新搬。"
+        raise ValueError("目标位置已经有同名的东西（%s…）：先把它移走或者改名，再重新整理。"
                          % "、".join(item.name for item in conflicts[:3]))
     if not apply or not moves:
         return summary
+    target_named.mkdir(parents=True, exist_ok=True)
     moved = 0
-    for src, dst in moves:
+    for kind, src, dst in moves:
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(dst))
-        if not dst.exists():
-            raise RuntimeError("搬「%s」没成功（目标 %s 没出现）：已经搬好的不动，再看一眼报错，"
-                               "或者手动把剩下的挪过去。" % (src.name, dst))
+        if kind in {"split", "write"}:
+            if not src.is_file():
+                continue
+            dst.write_text(subs[str(dst)], encoding="utf-8")
+        else:
+            shutil.move(str(src), str(dst))
+            if not dst.exists():
+                raise RuntimeError("搬「%s」没成功（目标 %s 没出现）：已经搬好的不动，再看一眼报错，"
+                                   "或者手动把剩下的挪过去。" % (src.name, dst))
         moved += 1
-    for folder in (named, unused):
-        if folder is not None and folder.is_dir() and not any(folder.iterdir()):
-            folder.rmdir()
+    if named is not None and named.resolve() != target_named.resolve() \
+            and named.is_dir() and not any(named.iterdir()):
+        named.rmdir()
+    if unused is not None and unused.resolve() != target_unused.resolve() \
+            and unused.is_dir() and not any(unused.iterdir()):
+        unused.rmdir()
     summary["moved"] = moved
     return summary
