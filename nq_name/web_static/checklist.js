@@ -95,7 +95,6 @@ for (const button of document.querySelectorAll("[data-browse]")) {
   button.addEventListener("click", async () => {
     const input = get(button.dataset.browse);
     status.textContent = "正在打开选择窗口……它有时会出现在浏览器后面，请看看任务栏。";
-    status.scrollIntoView({block: "center"});
     button.disabled = true;
     try {
       const result = await post("browse", {});
@@ -108,7 +107,6 @@ for (const button of document.querySelectorAll("[data-browse]")) {
       }
     } catch (error) {
       status.textContent = error.message;
-      status.scrollIntoView({block: "center"});
     } finally {
       button.disabled = false;
     }
@@ -174,7 +172,6 @@ form.addEventListener("submit", async event => {
     updateApply();
   } catch (error) {
     status.textContent = error.message;
-    status.scrollIntoView({block: "center"});
   } finally {
     get("preview").disabled = false;
   }
@@ -276,7 +273,6 @@ get("rehearsal").addEventListener("click", async () => {
     status.textContent = line.textContent;
   } finally {
     get("rehearsal").disabled = false;
-    status.scrollIntoView({block: "center"});
   }
 });
 
@@ -296,7 +292,6 @@ get("resume").addEventListener("click", async () => {
     done = true;
   } catch (error) {
     status.textContent = error.message;
-    status.scrollIntoView({block: "center"});
   } finally {
     stopProgressWatch(done);
     get("resume").disabled = false;
@@ -325,7 +320,6 @@ get("apply").addEventListener("click", async () => {
     done = true;
   } catch (error) {
     status.textContent = error.message;
-    status.scrollIntoView({block: "center"});
   } finally {
     stopProgressWatch(done);
     token = "";
@@ -344,7 +338,6 @@ if (openOutput) {
       status.textContent = `数据集在：${result.output}`;
     } catch (error) {
       status.textContent = error.message;
-      status.scrollIntoView({block: "center"});
     }
   });
 }

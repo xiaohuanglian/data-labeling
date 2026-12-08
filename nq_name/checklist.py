@@ -618,6 +618,17 @@ def _prepare_dataset(plan, destination: str) -> dict:
     root = Path(destination).expanduser().resolve()
     if not destination or not root.is_dir():
         raise ValueError("请选择已存在的数据集文件夹")
+    if root.parent == root:
+        raise ValueError("数据集文件夹不能是磁盘根目录（%s）。换一个普通文件夹（例如 %s），"
+                         "或者把「数据集文件夹」那一格留空，用默认文件夹。" % (root, root / "动作采集" / "数据集"))
+    try:
+        probe = root / ".write-test.tmp"
+        probe.write_text("x", encoding="utf-8")
+        probe.unlink()
+    except OSError as exc:
+        raise ValueError("这个文件夹写不了文件（%s）：%s。多半是需要管理员权限，或者是磁盘根目录；"
+                         "换一个普通文件夹（例如 %s），或者把「数据集文件夹」那一格留空，用默认文件夹。"
+                         % (root, exc, root / "动作采集" / "数据集"))
     cleaned = _clean_leftovers(root)
     progress_file = root / DATASET_PROGRESS
     if progress_file.is_file():
