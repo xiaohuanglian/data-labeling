@@ -264,7 +264,46 @@ HARDWARE_CANDIDATES = {
 HARDWARE_BITRATE_FACTOR = 1.4        # H.264 效率低于 HEVC，按源码率给 1.4 倍余量
 HARDWARE_MIN_BITRATE = 20_000_000
 HARDWARE_MAX_BITRATE = 45_000_000    # 别把成品撑得比原片大太多（现场磁盘有限）
-_hardware = {"probed": False, "encoder": "", "params": []}
+HARDWARE_DECODE_ARGS = {
+    # 解码也交给显卡：iPhone 原片是 4K 10bit HEVC，软解往往才是真正的瓶颈。
+    # 本机实测（4 秒 4K 10bit HEVC 样片）：显卡编码 + 软解 4.9 秒、显卡编码 + 显卡解码 2.7 秒；
+    # CPU 越慢的机器这个差距越大。
+    "win32": ["-hwaccel", "auto"],
+    "darwin": ["-hwaccel", "videotoolbox"],
+}.get(sys.platform, [])
+_hardware = {"probed": False, "encoder": "", "params": [], "decode": False}
+
+
+def _probe_decode() -> bool:
+    """这台机器能不能用显卡解 iPhone 那种 10bit HEVC。
+
+    解码器名字在 ffmpeg 里存在 ≠ 这台机器能解：缺驱动、老显卡不支持 main10 都会栽。
+    所以真造一段 1 秒的 10bit HEVC 出来、真解一遍，解不动就老实退回软解。
+    """
+    if not HARDWARE_DECODE_ARGS:
+        return False
+    folder = Path(tempfile.mkdtemp(prefix=".decode-probe-"))
+    sample = folder / "probe.mov"
+    try:
+        _run_ffmpeg(
+            [get_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error",
+             "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-t", "1",
+             "-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-preset", "ultrafast",
+             "-crf", "24", "-tag:v", "hvc1", "-f", "mov", sample.name],
+            folder,
+        )
+        if not sample.is_file() or sample.stat().st_size < 1000:
+            return False
+        _run_ffmpeg(
+            [get_ffmpeg(), "-hide_banner", "-loglevel", "error",
+             *HARDWARE_DECODE_ARGS, "-i", sample.name, "-f", "null", "-"],
+            folder,
+        )
+    except RuntimeError:
+        return False
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return True
 
 
 def _target_bitrate(source: Path) -> str:
@@ -286,6 +325,7 @@ def _probe_hardware() -> tuple[str, list[str]]:
     if _hardware["probed"]:
         return _hardware["encoder"], list(_hardware["params"])
     _hardware["probed"] = True
+    _hardware["decode"] = _probe_decode()
     for name, extra in HARDWARE_CANDIDATES:
         folder = Path(tempfile.mkdtemp(prefix=".encode-probe-"))
         sample = folder / "probe.mp4"
@@ -324,31 +364,33 @@ def using_hardware() -> bool:
 
 def disable_hardware() -> None:
     """这次没成：整场退回 CPU，不再试。"""
-    _hardware.update(probed=True, encoder="", params=[])
+    _hardware.update(probed=True, encoder="", params=[], decode=False)
 
 
 def reset_hardware() -> None:
-    _hardware.update(probed=False, encoder="", params=[])
+    _hardware.update(probed=False, encoder="", params=[], decode=False)
 
 
 def encode_mode() -> str:
-    """给页面/记录用的一行说明：这一场实际用哪条路编码。"""
+    """给页面/记录用的一行说明：这一场实际用哪条路编码、哪条路解码。"""
     name = _hardware["encoder"]
+    decode = "显卡解码" if _hardware["decode"] else "CPU 解码"
     if name:
-        return "显卡编码（%s）" % name
-    if not HARDWARE_CANDIDATES:
+        return "显卡编码（%s）+ %s" % (name, decode)
+    if not HARDWARE_CANDIDATES and not HARDWARE_DECODE_ARGS:
         return "CPU 编码（libx264 %s）" % X264_PRESET
-    return "CPU 编码（libx264 %s；这台机器没有可用的显卡编码）" % X264_PRESET
+    return "CPU 编码（libx264 %s）+ %s（这台机器没有可用的显卡编码）" % (X264_PRESET, decode)
 
 
 def _transcode_args(src: Path, dst: Path, timestamp_args: list[str],
-                    codec: list[str]) -> list[str]:
+                    codec: list[str], hw_decode: bool = False) -> list[str]:
     return [
         get_ffmpeg(),
         "-y",
         "-hide_banner",
         "-loglevel",
         "error",
+        *(HARDWARE_DECODE_ARGS if hw_decode else []),
         "-i",
         src.name,
         "-map",
@@ -383,20 +425,29 @@ def _transcode(src: Path, dst: Path, timestamp_args: list[str]) -> None:
     # 默认会按拍摄方向把画面转正，Windows 播放器不用再认旋转标记。
     name, extra = _probe_hardware()
     if name:
-        try:
-            _run_ffmpeg(
-                _transcode_args(src, dst, timestamp_args,
-                                [name, *extra, "-b:v", _target_bitrate(src)]),
-                src.parent,
-            )
-            return
-        except RuntimeError:
-            # 显卡这条路这次没跑起来：整场退回 CPU，半成品清掉，不让它污染结果。
-            disable_hardware()
-            _unlink_quietly(dst)
+        attempts = [True, False] if _hardware["decode"] else [False]
+        for use_decode in attempts:
+            try:
+                _run_ffmpeg(
+                    _transcode_args(src, dst, timestamp_args,
+                                    [name, *extra, "-b:v", _target_bitrate(src)],
+                                    hw_decode=use_decode),
+                    src.parent,
+                )
+                return
+            except RuntimeError:
+                # 这条没跑起来：先去掉显卡解码再试一次，再不行就整场退回 CPU。
+                # 半成品一律清掉，不让它污染结果。
+                _unlink_quietly(dst)
+                if use_decode:
+                    _hardware["decode"] = False
+                    continue
+                disable_hardware()
+    use_decode = bool(_hardware["decode"]) and not name
     _run_ffmpeg(
         _transcode_args(src, dst, timestamp_args,
-                        ["libx264", "-preset", X264_PRESET, "-crf", X264_CRF]),
+                        ["libx264", "-preset", X264_PRESET, "-crf", X264_CRF],
+                        hw_decode=use_decode),
         src.parent,
     )
 
