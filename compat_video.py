@@ -251,17 +251,24 @@ X264_CRF = "18"
 
 # 显卡编码：能用的机器上比 CPU 快好几倍。只做"试得通就用"——探测一次，
 # 之后任何一步出问题就整场退回 CPU，绝不因为显卡抽风把活干坏（每条成品还要整段校验过才删原片）。
+#
+# 参数一律走「按画质」而不是「按码率」：这批片子要拿去训模型，不能为了省体积把画质压下去。
+# 本机实测（4 秒 4K 10bit HEVC 样片；SSIM 越高越接近原片，体积是相对原片的百分比）：
+#   CPU libx264 CRF 18        SSIM 0.9986   224%
+#   显卡 固定码率 45M           SSIM 0.9958   104%   ← 比 CPU 档差，所以不用
+#   显卡 按画质（≈下面配的档）   SSIM 0.9982   165%
 HARDWARE_CANDIDATES = {
-    # 顺序 = 优先试哪个：N 卡 → Intel → A 卡 → Windows 自带
+    # 顺序 = 优先试哪个：N 卡 → Intel → A 卡 → Windows 自带；第三项 True = 按画质（False = 只有码率模式）
     "win32": [
-        ("h264_nvenc", ["-preset", "p5", "-tune", "hq"]),
-        ("h264_qsv", ["-preset", "medium"]),
-        ("h264_amf", ["-quality", "quality"]),
-        ("h264_mf", []),
+        ("h264_nvenc", ["-rc", "vbr", "-cq", "19", "-preset", "p5", "-tune", "hq"], True),
+        ("h264_qsv", ["-global_quality", "18", "-preset", "medium"], True),
+        ("h264_amf", ["-rc", "cqp", "-qp_i", "20", "-qp_p", "22", "-qp_b", "24",
+                      "-quality", "quality"], True),
+        ("h264_mf", [], False),   # Windows 自带的这个只有码率模式（最后兜底用）
     ],
-    "darwin": [("h264_videotoolbox", ["-allow_sw", "0"])],
+    "darwin": [("h264_videotoolbox", ["-allow_sw", "0", "-q:v", "80"], True)],
 }.get(sys.platform, [])
-HARDWARE_BITRATE_FACTOR = 1.4        # H.264 效率低于 HEVC，按源码率给 1.4 倍余量
+HARDWARE_BITRATE_FACTOR = 1.4        # 只给码率模式的编码器用：H.264 效率低于 HEVC，给 1.4 倍余量
 HARDWARE_MIN_BITRATE = 20_000_000
 HARDWARE_MAX_BITRATE = 45_000_000    # 别把成品撑得比原片大太多（现场磁盘有限）
 HARDWARE_DECODE_ARGS = {
@@ -271,7 +278,7 @@ HARDWARE_DECODE_ARGS = {
     "win32": ["-hwaccel", "auto"],
     "darwin": ["-hwaccel", "videotoolbox"],
 }.get(sys.platform, [])
-_hardware = {"probed": False, "encoder": "", "params": [], "decode": False}
+_hardware = {"probed": False, "encoder": "", "params": [], "quality": True, "decode": False}
 
 
 def _probe_decode() -> bool:
@@ -315,6 +322,15 @@ def _target_bitrate(source: Path) -> str:
     return "%dM" % max(2, round(wanted / 1_000_000))
 
 
+def _hardware_codec(name: str, extra: list[str], quality: bool,
+                    source: Path | None = None) -> list[str]:
+    """拼显卡编码参数：按画质的编码器不传码率，只有码率模式的才按源码率算一个目标码率。"""
+    args = [name, *extra]
+    if not quality:
+        args += ["-b:v", _target_bitrate(source) if source is not None else "3M"]
+    return args
+
+
 def _probe_hardware() -> tuple[str, list[str]]:
     """试一次「这台机器能不能真出片子」，结果记下来整场复用。
 
@@ -326,7 +342,7 @@ def _probe_hardware() -> tuple[str, list[str]]:
         return _hardware["encoder"], list(_hardware["params"])
     _hardware["probed"] = True
     _hardware["decode"] = _probe_decode()
-    for name, extra in HARDWARE_CANDIDATES:
+    for name, extra, quality in HARDWARE_CANDIDATES:
         folder = Path(tempfile.mkdtemp(prefix=".encode-probe-"))
         sample = folder / "probe.mp4"
         try:
@@ -336,7 +352,7 @@ def _probe_hardware() -> tuple[str, list[str]]:
                  "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
                  "-t", "1", "-shortest",
                  "-map", "0:v:0", "-map", "1:a:0",
-                 "-c:v", name, *extra, "-b:v", "3M",
+                 "-c:v", *_hardware_codec(name, extra, quality),
                  "-pix_fmt", "yuv420p", "-profile:v", "high", "-tag:v", "avc1",
                  "-c:a", "aac", "-b:a", "160k",
                  "-movflags", "+faststart+use_metadata_tags", "-f", "mp4", sample.name],
@@ -354,6 +370,7 @@ def _probe_hardware() -> tuple[str, list[str]]:
         finally:
             shutil.rmtree(folder, ignore_errors=True)
         _hardware["encoder"], _hardware["params"] = name, list(extra)
+        _hardware["quality"] = quality
         return name, list(extra)
     return "", []
 
@@ -364,11 +381,11 @@ def using_hardware() -> bool:
 
 def disable_hardware() -> None:
     """这次没成：整场退回 CPU，不再试。"""
-    _hardware.update(probed=True, encoder="", params=[], decode=False)
+    _hardware.update(probed=True, encoder="", params=[], quality=True, decode=False)
 
 
 def reset_hardware() -> None:
-    _hardware.update(probed=False, encoder="", params=[], decode=False)
+    _hardware.update(probed=False, encoder="", params=[], quality=True, decode=False)
 
 
 def encode_mode() -> str:
@@ -430,7 +447,7 @@ def _transcode(src: Path, dst: Path, timestamp_args: list[str]) -> None:
             try:
                 _run_ffmpeg(
                     _transcode_args(src, dst, timestamp_args,
-                                    [name, *extra, "-b:v", _target_bitrate(src)],
+                                    _hardware_codec(name, extra, _hardware["quality"], src),
                                     hw_decode=use_decode),
                     src.parent,
                 )
