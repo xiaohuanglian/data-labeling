@@ -16,3 +16,5 @@ dist-windows/
 
 # 现场诊断脚本生成的报告，不入库
 诊断报告.txt
+dist-mac/
+归档/mac-stage/
